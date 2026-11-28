@@ -51,7 +51,7 @@ public final class PerceptionEngine {
     private static final double SAME_TRACK_Y_TOL  = 5.0;  // блоки по Y
     private static final double PROXIMITY_RANGE   = 20.0; // блоки физсканирования
     private static final double PROXIMITY_DOT     = 0.3;  // cos угла (72° конус)
-    private static final double PROXIMITY_LATERAL = 4.0;  // блоки бокового допуска
+    private static final double PROXIMITY_LATERAL = 1.8;  // блоки бокового допуска (1.8 отсекает параллельные пути разъездов с шагом 3-4 блока)
 
 
     public PerceptionEngine() {
@@ -231,6 +231,7 @@ public final class PerceptionEngine {
         for (int i = 0; i < allHandlesCount; i++) {
             ITrainHandle candidate = allHandles[i];
             if (candidate == self) continue;
+            if (self.shouldIgnoreObstacle(candidate.getId())) continue;
 
             // Check BOTH leading and trailing edge
             Object candidateEdge = candidate.getLeadingEdgeRef();
@@ -297,6 +298,7 @@ public final class PerceptionEngine {
             for (int i = 0; i < allHandlesCount; i++) {
                 ITrainHandle candidate = allHandles[i];
                 if (candidate == self) continue;
+                if (self.shouldIgnoreObstacle(candidate.getId())) continue;
 
                 // Skip trains on different graphs (parallel curves)
                 if (!sharesTrackGraph(myGraph, candidate)) {
@@ -348,6 +350,7 @@ public final class PerceptionEngine {
 
         for (ITrainHandle candidate : candidates) {
             if (candidate.getId().equals(self.getId())) continue;
+            if (self.shouldIgnoreObstacle(candidate.getId())) continue;
 
             // Skip trains on different graphs (parallel tracks)
             if (!sharesTrackGraph(myGraph, candidate)) {
@@ -378,6 +381,13 @@ public final class PerceptionEngine {
 
             // Физическая дистанция (приблизительно, без графа)
             double physDist = dist - (self.getTotalLength() * 0.5 + candidate.getTotalLength() * 0.5);
+
+            // Если BFS-скан графа путей успешно отработал и подтвердил маршрут,
+            // физический proximity-скан используется ТОЛЬКО как аварийный рубеж (в пределах 3.5 блоков),
+            // чтобы не тормозить из-за поездов на параллельных путях разъездов.
+            if (ctx.graphScanRan && !result.hasObstacle() && physDist > 3.5) {
+                continue;
+            }
 
             double mySpeed   = Math.abs(ctx.speed);
             double cSpeed    = Math.abs(candidate.getSpeed());

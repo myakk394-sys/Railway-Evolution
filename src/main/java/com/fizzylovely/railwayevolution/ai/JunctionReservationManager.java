@@ -257,6 +257,10 @@ public class JunctionReservationManager {
         return existing.trainId;
     }
 
+    public UUID getHolder(long junctionKey, long currentTick) {
+        return getHolder(key("minecraft:overworld", junctionKey), currentTick);
+    }
+
     public void cleanupExpired(long currentTick) {
         reservations.entrySet().removeIf(e -> currentTick > e.getValue().expiresAtTick);
     }

@@ -1,0 +1,82 @@
+// Create: Railway Evolution — NeoForge 1.21.1 build script
+
+plugins {
+    id 'java'
+    id 'idea'
+    id 'net.neoforged.gradle.userdev' version '7.0.192'
+}
+
+version = '1.1'
+group = 'com.fizzylovely.railwayevolution'
+
+// Mojang ships Java 21 for 1.20.5+, mods should target Java 21.
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+// Include generated resources
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+minecraft.accessTransformers.file 'src/main/resources/META-INF/accesstransformer.cfg'
+
+// NOTE: runs block removed to avoid Mojang CDN download during build.
+// To add IDE run configurations back, uncomment the block below and
+// ensure internet access is available (Mojang CDN must not be blocked):
+//
+// runs {
+//     client {
+//         systemProperty 'neoforge.enabledGameTestNamespaces', 'create_railway'
+//         modSource sourceSets.main
+//     }
+//     server {
+//         arguments.add '--nogui'
+//         modSource sourceSets.main
+//     }
+// }
+
+repositories {
+    maven {
+        name = 'CreateMod'
+        url = 'https://maven.createmod.net/'
+    }
+    maven {
+        name = 'TerraformersMC'
+        url = 'https://maven.terraformersmc.com/'
+    }
+    maven {
+        name = 'ModMaven'
+        url = 'https://modmaven.dev/'
+    }
+    mavenCentral()
+}
+
+dependencies {
+    // NeoForge
+    implementation "net.neoforged:neoforge:21.1.222"
+
+    // Local libs (Create mod jar + dependencies compiled against)
+    compileOnly fileTree(dir: 'libs', include: ['*.jar'])
+
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+}
+
+test {
+    useJUnitPlatform()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// Output jar is placed in build/libs/
+jar {
+    manifest {
+        attributes([
+            'Specification-Title'   : 'create_railway_evolution',
+            'Specification-Vendor'  : 'fizzylovely',
+            'Specification-Version' : '1',
+            'Implementation-Title'  : project.name,
+            'Implementation-Version': project.version,
+            'Implementation-Vendor' : 'fizzylovely'
+        ])
+    }
+}

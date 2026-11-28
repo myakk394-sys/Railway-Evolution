@@ -88,7 +88,10 @@ public class TrainAIManager {
         EcosystemRegistry.reset();
 // Reset priority registry
         com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry.getInstance().clear();
-        CreateRailwayMod.aiLog("[AI Manager] Initialized with fresh VBS, accident zones, train registries, junction reservations, EcosystemRegistry, and PriorityRegistry");
+// Reset RNSA (Rail-Native Spacetime Architecture)
+        com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance().clear();
+        com.fizzylovely.railwayevolution.rnsa.dispatcher.SpacetimeLedger.getInstance().clear();
+        CreateRailwayMod.aiLog("[AI Manager] Initialized with fresh VBS, accident zones, train registries, junction reservations, EcosystemRegistry, PriorityRegistry, and RNSA");
     }
 
     public static TrainAIManager getInstance() {
@@ -374,6 +377,9 @@ public class TrainAIManager {
             EcosystemRegistry.getInstance().removeTrainHandle(trainId);
             // Remove priority data
             com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry.getInstance().remove(trainId);
+            // Remove RNSA footprint and reservations
+            com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance().remove(trainId);
+            com.fizzylovely.railwayevolution.rnsa.dispatcher.SpacetimeLedger.getInstance().releaseAll(trainId);
         }
     }
 
@@ -426,9 +432,31 @@ public class TrainAIManager {
                 EdgeOccupancy edgeOcc = scanMaps.edgeToTrain.get(leadEdge);
                 if (edgeOcc == null || (edgeOcc.count == 1 && edgeOcc.first == ctrl)) {
                     double distToJunction = ctrl.getDistanceToLeadingNode2();
+                    TrainAIController existingCtrl = scanMaps.junctionApproachMap.get(node2);
                     Double existingDist = scanMaps.junctionApproachDist.get(node2);
-                    if (existingDist == null || distToJunction < existingDist) {
-                        // Closer train wins — overwrite both map and distance
+
+                    boolean shouldReplace;
+                    if (existingCtrl == null || existingDist == null) {
+                        shouldReplace = true;
+                    } else {
+                        com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry pReg =
+                                com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry.getInstance();
+                        com.fizzylovely.railwayevolution.ai.priority.TrainPriorityLevel myP =
+                                pReg.getEffectivePriority(ctrl.getTrainId());
+                        com.fizzylovely.railwayevolution.ai.priority.TrainPriorityLevel existP =
+                                pReg.getEffectivePriority(existingCtrl.getTrainId());
+
+                        if (myP.dominates(existP)) {
+                            shouldReplace = true;
+                        } else if (existP.dominates(myP)) {
+                            shouldReplace = false;
+                        } else {
+                            shouldReplace = distToJunction < existingDist;
+                        }
+                    }
+
+                    if (shouldReplace) {
+                        // Higher priority or closer train wins
                         scanMaps.junctionApproachMap.put(node2, ctrl);
                         scanMaps.junctionApproachDist.put(node2, distToJunction);
                     }

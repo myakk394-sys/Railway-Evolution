@@ -254,4 +254,18 @@ public interface ITrainHandle {
     default TrainPriorityLevel getPriority() {
         return TrainPriorityRegistry.getInstance().getEffectivePriority(getId());
     }
+
+    /**
+     * Возвращает true, если поезд должен полностью игнорировать другое препятствие
+     * (например, состав, который уступил нам на стрелке/перекрестке).
+     */
+    default boolean shouldIgnoreObstacle(java.util.UUID otherTrainId) {
+        com.fizzylovely.railwayevolution.ai.TrainAIManager mgr =
+                com.fizzylovely.railwayevolution.ai.TrainAIManager.getInstance();
+        if (mgr != null) {
+            com.fizzylovely.railwayevolution.ai.TrainAIController ctrl = mgr.getController(getId());
+            return ctrl != null && ctrl.isIgnoringDisputedTrain(otherTrainId);
+        }
+        return false;
+    }
 }

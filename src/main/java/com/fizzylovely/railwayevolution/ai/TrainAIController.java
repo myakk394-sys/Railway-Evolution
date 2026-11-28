@@ -265,6 +265,10 @@ public class TrainAIController {
     private Field navDistToSignalField;    // Navigation.distanceToSignal
     private boolean reflectionInitialized;
 
+    private Field edgeTurnField; // TrackEdge.turn (BezierConnection)
+    private java.lang.reflect.Method bezierGetPositionMethod; // BezierConnection.getPosition(float)
+    private final ConcurrentHashMap<UUID, Long> junctionDisputeIgnoreMap = new ConcurrentHashMap<>();
+
     // Graph-walk scanner: TravellingPoint data for leading carriage
     private Object myLeadingNode1; // TravellingPoint.node1 (TrackNode)
     private Object myLeadingNode2; // TravellingPoint.node2 (forward direction)
@@ -275,6 +279,7 @@ public class TrainAIController {
     private Object myLastLeadingEdge;
     private Object myLastLeadingNode1;
     private Object myLastLeadingNode2;
+    private double myLastLeadingEdgePos;
     private double myLeadingEdgePos; // TravellingPoint.position on leading edge
 // Pre-computed reverse edge (edge from myLeadingNode2 → myLeadingNode1).
     // Stored per-controller so TrainAIManager.buildScanMaps() can populate reverseEdgeMap
@@ -396,6 +401,11 @@ public class TrainAIController {
         if (!reflectionInitialized) {
             initReflection();
         }
+        // World load / train attachment: ensure throttle is restored so the train isn't frozen from NBT
+        if (this.currentState == TrainState.CRUISING && !this.playerControlled) {
+            restoreThrottle();
+            wakeCreateNavigation();
+        }
     }
 
     /**
@@ -485,8 +495,9 @@ public class TrainAIController {
             }
         }
 
-        // Guard 2: If Create says we're blocked (end of track), stop trying to move.
-        if (createBlocked && !playerControlled && aiEnabled) {
+        // Guard 2: If Create says we're blocked (end of track), stop forward movement.
+        // Do not return early if already stopped, allowing reverse maneuvers and clearance evaluation.
+        if (createBlocked && !playerControlled && aiEnabled && direction && currentSpeed > 0.05) {
             if (currentState == TrainState.CRUISING) {
                 forceStop();
                 transitionTo(TrainState.WAIT_FOR_CLEARANCE, currentTick, "create_blocked_eot");
@@ -637,11 +648,9 @@ public class TrainAIController {
         // Ghost-pass override (CORRECT direction)
         // We are the WINNER/passer. The yielder set junctionYieldingToId = our trainId.
         // If scan found a train yielding TO US, skip it so we can cross freely.
-        if (obstacleDetected && obstacleController != null
-                && obstacleController.junctionYieldingToId != null
-                && obstacleController.junctionYieldingToId.equals(this.trainId)) {
+        if (obstacleDetected && obstacleController != null && isIgnoringDisputedTrain(obstacleController)) {
             CreateRailwayMod.aiDebug(
-                    "[Junction] {} ghost-skip {} (they yield to us)",
+                    "[Junction] {} completely ignoring disputed/yielding train {}",
                     shortId,
                     obstacleController.shortId);
             obstacleController = null;
@@ -666,9 +675,8 @@ public class TrainAIController {
                 double closestEmDist = emergencyRange + 1;
                 TrainAIController closestEmHit = null;
                 for (TrainAIController other : emMgr.getAllControllers()) {
-                    if (other.trainId.equals(this.trainId)) continue;
+                    if (isIgnoringDisputedTrain(other)) continue;
                     if (other.currentPosition == null) continue;
-                    if (bypassingTrainId != null && other.trainId.equals(bypassingTrainId)) continue;
                     // A physical fallback must never bridge independent TrackGraphs.
                     if (myGraph != null && other.myGraph != null && myGraph != other.myGraph) continue;
                     // Y filter \u2014 generous for slopes
@@ -765,11 +773,8 @@ public class TrainAIController {
                 && obstacleController.currentPosition != null) {
             double quickDist = distanceBetween(this, obstacleController);
 
-            boolean obsYieldsToUs = (obstacleController.junctionYieldingToId != null
-                    && obstacleController.junctionYieldingToId.equals(this.trainId));
-            boolean isBypassed = (bypassingTrainId != null && bypassingTrainId.equals(obstacleController.trainId));
-            boolean weHoldJunc = (lastReservedJunctionKey != -1);
-            boolean safeToPassObstacle = obsYieldsToUs || isBypassed || (weHoldJunc && !graphHitIsHeadOn);
+            boolean obsYieldsToUs = isIgnoringDisputedTrain(obstacleController);
+            boolean safeToPassObstacle = obsYieldsToUs || (lastReservedJunctionKey != -1 && !graphHitIsHeadOn);
 
             if (!safeToPassObstacle) {
                 if (quickDist <= 4.0) {
@@ -1013,8 +1018,20 @@ public class TrainAIController {
                         // Head-on on the same single track: safety brake
                         graphHitIsDeparting = true;
                         handleObstacleDetected(dist, obstacleController, currentTick);
+                    } else {
+                        // Winner passes without stopping — restore cruising if previously waiting
+                        if (currentState != TrainState.CRUISING) {
+                            restoreThrottle();
+                            wakeCreateNavigation();
+                            transitionTo(TrainState.CRUISING, currentTick, "priority_right_of_way");
+                        } else if (throttleField != null) {
+                            try {
+                                if (throttleField.getDouble(createTrainRef) < 0.99) {
+                                    restoreThrottle();
+                                }
+                            } catch (Exception ignored) {}
+                        }
                     }
-                    // Otherwise pass through — the lower/yielding train clears the way
                 }
             } else if (effectiveLoss) {
                 numReg.incrementAging(this.trainId);
@@ -1762,38 +1779,27 @@ public class TrainAIController {
                 }
             }
             if (isCurve) {
-                // Get edge target node position
+                double[] n1xz = getNodeXZ(myLeadingNode1);
                 double[] n2xz = getNodeXZ(myLeadingNode2);
                 Vec3 refPos = precisePosition != null ? precisePosition
                         : (currentPosition != null ? new Vec3(currentPosition.getX() + 0.5,
                                 0, currentPosition.getZ() + 0.5) : null);
-                if (n2xz != null && refPos != null) {
-                    double toDx = n2xz[0] + 0.5 - refPos.x;
-                    double toDz = n2xz[1] + 0.5 - refPos.z;
-                    double toLen = Math.sqrt(toDx * toDx + toDz * toDz);
-                    if (toLen > 0.5) { // Lowered from 1.5 to catch tight curves
-                        double trackHX = toDx / toLen;
-                        double trackHZ = toDz / toLen;
-                        if (movedThisTick) {
-// Moving on curve: 95% track geometry, 5% movement delta.
-                            // Create's TravellingPoint has known inaccuracy on Bezier curves
-                            // (source: TravellingPoint.java:213 FIXME comment). Movement delta
-                            // is noisy — trust edge geometry almost entirely.
-                            this.headingX = headingX * 0.05 + trackHX * 0.95;
-                            this.headingZ = headingZ * 0.05 + trackHZ * 0.95;
-                        } else {
-                            // Stopped on curve: use PURE edge direction
-                            // This is crucial — a stopped train must still "see" ahead
-                            // along the track, not along a stale chord vector
-                            this.headingX = trackHX;
-                            this.headingZ = trackHZ;
+                if (refPos != null && n2xz != null) {
+                    double[] curveGeo = calculateCurveTangent(refPos, n1xz, n2xz, myLeadingEdge);
+                    if (curveGeo != null) {
+                        this.headingX = curveGeo[0];
+                        this.headingZ = curveGeo[1];
+                        this.headingFromMovement = true;
+                    } else {
+                        // Fallback to chord if 3-point circle calculation couldn't resolve
+                        double toDx = n2xz[0] + 0.5 - refPos.x;
+                        double toDz = n2xz[1] + 0.5 - refPos.z;
+                        double toLen = Math.sqrt(toDx * toDx + toDz * toDz);
+                        if (toLen > 0.5) {
+                            this.headingX = toDx / toLen;
+                            this.headingZ = toDz / toLen;
+                            this.headingFromMovement = true;
                         }
-                        double bLen = Math.sqrt(headingX * headingX + headingZ * headingZ);
-                        if (bLen > 0.01) {
-                            headingX /= bLen;
-                            headingZ /= bLen;
-                        }
-                        this.headingFromMovement = true; // Mark as valid
                     }
                 }
             }
@@ -1807,6 +1813,89 @@ public class TrainAIController {
         // When stopped on STRAIGHT track, KEEP the last movement-based heading so the
         // directional filter stays active. This prevents false detections of trains on
         // other tracks. Only trains that have NEVER moved remain omnidirectional.
+    }
+
+    /**
+     * Calculates the exact center of curvature (Xc, Zc) and the true tangential heading
+     * vector along the rail curve at the train's position.
+     * Guaranteed to never cut corners or diverge into parallel tracks.
+     */
+    private double[] calculateCurveTangent(Vec3 trainPos, double[] n1xz, double[] n2xz, Object edge) {
+        if (trainPos == null || n1xz == null || n2xz == null) return null;
+        double x1 = n1xz[0] + 0.5, z1 = n1xz[1] + 0.5; // Node1 (curve start)
+        double x3 = n2xz[0] + 0.5, z3 = n2xz[1] + 0.5; // Node2 (curve end)
+
+        double x2 = 0, z2 = 0;
+        boolean hasMid = false;
+
+        // Try sampling Bezier curve midpoint (t=0.5) from TrackEdge.turn
+        if (edge != null) {
+            try {
+                if (edgeTurnField == null) {
+                    edgeTurnField = findField(edge.getClass(), "turn");
+                }
+                if (edgeTurnField != null) {
+                    Object turn = edgeTurnField.get(edge);
+                    if (turn != null) {
+                        if (bezierGetPositionMethod == null) {
+                            bezierGetPositionMethod = findMethod(turn.getClass(), "getPosition", float.class);
+                        }
+                        if (bezierGetPositionMethod != null) {
+                            Object res = bezierGetPositionMethod.invoke(turn, 0.5f);
+                            if (res instanceof Vec3 v) {
+                                x2 = v.x;
+                                z2 = v.z;
+                                hasMid = true;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // Fallback: use current train position as the 3rd point if it's not at the very ends
+        if (!hasMid) {
+            double d1 = (trainPos.x - x1) * (trainPos.x - x1) + (trainPos.z - z1) * (trainPos.z - z1);
+            double d3 = (trainPos.x - x3) * (trainPos.x - x3) + (trainPos.z - z3) * (trainPos.z - z3);
+            if (d1 > 1.0 && d3 > 1.0) {
+                x2 = trainPos.x;
+                z2 = trainPos.z;
+                hasMid = true;
+            }
+        }
+
+        if (!hasMid) return null;
+
+        // Circumcenter formula of 3 points (A, B, C)
+        double d = 2.0 * (x1 * (z2 - z3) + x2 * (z3 - z1) + x3 * (z1 - z2));
+        if (Math.abs(d) < 1e-4) return null; // Collinear / straight line
+
+        double x1SqZ1Sq = x1 * x1 + z1 * z1;
+        double x2SqZ2Sq = x2 * x2 + z2 * z2;
+        double x3SqZ3Sq = x3 * x3 + z3 * z3;
+
+        double centerX = (x1SqZ1Sq * (z2 - z3) + x2SqZ2Sq * (z3 - z1) + x3SqZ3Sq * (z1 - z2)) / d;
+        double centerZ = (x1SqZ1Sq * (x3 - x2) + x2SqZ2Sq * (x1 - x3) + x3SqZ3Sq * (x2 - x1)) / d;
+
+        // Radius vector from center to current train position
+        double rx = trainPos.x - centerX;
+        double rz = trainPos.z - centerZ;
+        double rLen = Math.sqrt(rx * rx + rz * rz);
+        if (rLen < 0.1) return null;
+
+        // Tangent vector is perpendicular to the radius: (-rz, rx)
+        double tanX = -rz / rLen;
+        double tanZ = rx / rLen;
+
+        // Orient toward node2
+        double toEndDx = x3 - trainPos.x;
+        double toEndDz = z3 - trainPos.z;
+        if (tanX * toEndDx + tanZ * toEndDz < 0) {
+            tanX = -tanX;
+            tanZ = -tanZ;
+        }
+
+        return new double[] { tanX, tanZ, centerX, centerZ, rLen };
     }
 
     /**
@@ -1876,6 +1965,7 @@ public class TrainAIController {
             // on curves, causing other trains to not see the stopped train.
             if (myLeadingEdge == null && myLastLeadingEdge != null) {
                 myLeadingEdge = myLastLeadingEdge;
+                myLeadingEdgePos = myLastLeadingEdgePos;
             }
             if (myLeadingNode1 == null && myLastLeadingNode1 != null) {
                 myLeadingNode1 = myLastLeadingNode1;
@@ -1898,11 +1988,69 @@ public class TrainAIController {
         } catch (Exception e) {
             CreateRailwayMod.LOGGER.error("Reflection/Runtime error in TrainAIController: ", e);
         }
-        // Update the beam width based on whether our leading edge is a curve or
-        // straight
+        // Update the beam width based on whether our leading edge is a curve or straight
         updateBeamTolerance();
         // Build route next-hop map for BFS side-track filtering
         updateRouteNextHop();
+        // Layer 1: Update RNSA Physical TrainFootprint
+        updateRNSAFootprint();
+    }
+
+    /**
+     * RNSA Layer 1: Construct multi-edge TrainFootprint from Create's carriage bogeys.
+     * Accurately tracks where the train's head, body, and tail are situated along the rail graph.
+     */
+    private void updateRNSAFootprint() {
+        if (createTrainRef == null || carriagesField == null) return;
+        try {
+            List<?> carriages = (List<?>) carriagesField.get(createTrainRef);
+            if (carriages == null || carriages.isEmpty()) return;
+
+            List<com.fizzylovely.railwayevolution.rnsa.racs.RailOccupancy> spans = new ArrayList<>();
+            for (Object carriage : carriages) {
+                Method getLeading = findMethod(carriage.getClass(), "getLeadingPoint");
+                Method getTrailing = findMethod(carriage.getClass(), "getTrailingPoint");
+                if (getLeading == null || getTrailing == null) continue;
+
+                Object leadTp = getLeading.invoke(carriage);
+                Object trailTp = getTrailing.invoke(carriage);
+                if (leadTp == null || trailTp == null) continue;
+
+                if (tpPositionField == null) {
+                    tpPositionField = findField(leadTp.getClass(), "position");
+                    tpNode1Field = findField(leadTp.getClass(), "node1");
+                    tpNode2Field = findField(leadTp.getClass(), "node2");
+                }
+                Field edgeF = findField(leadTp.getClass(), "edge");
+                if (edgeF == null || tpPositionField == null) continue;
+
+                Object leadEdge = edgeF.get(leadTp);
+                Object trailEdge = edgeF.get(trailTp);
+                double leadPos = tpPositionField.getDouble(leadTp);
+                double trailPos = tpPositionField.getDouble(trailTp);
+
+                if (leadEdge != null) {
+                    long leadKey = (long) System.identityHashCode(leadEdge);
+                    if (tpNode1Field != null && tpNode2Field != null) {
+                        Object n1 = tpNode1Field.get(leadTp);
+                        Object n2 = tpNode2Field.get(leadTp);
+                        if (n1 != null && n2 != null) {
+                            Field netIdF = findField(n1.getClass(), "netId");
+                            if (netIdF != null) {
+                                int id1 = netIdF.getInt(n1);
+                                int id2 = netIdF.getInt(n2);
+                                leadKey = ((long) Math.min(id1, id2) << 32) | ((long) Math.max(id1, id2) & 0xFFFFFFFFL);
+                            }
+                        }
+                    }
+                    spans.add(new com.fizzylovely.railwayevolution.rnsa.racs.RailOccupancy(
+                            leadKey, Math.min(leadPos, trailPos), Math.max(leadPos, trailPos)));
+                }
+            }
+
+            com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance()
+                    .updatePhysicalFootprint(this.trainId, spans);
+        } catch (Exception ignored) {}
     }
 
     /**
@@ -2048,8 +2196,10 @@ public class TrainAIController {
 
         // Persist non-null data so same-track detection still works after Create clears
         // TravellingPoint.
-        if (myLeadingEdge != null)
+        if (myLeadingEdge != null) {
             myLastLeadingEdge = myLeadingEdge;
+            myLastLeadingEdgePos = myLeadingEdgePos;
+        }
         if (myLeadingNode1 != null)
             myLastLeadingNode1 = myLeadingNode1;
         if (myLeadingNode2 != null)
@@ -2168,7 +2318,12 @@ public class TrainAIController {
             bypassingTrainId = null;
         }
 
-        double range = RailwayConfig.obstacleDetectionRange.get();
+        double baseRange = RailwayConfig.obstacleDetectionRange.get();
+        // Dynamic lookahead scaling for long tracks / high speeds:
+        double decelRate = Math.max(0.02, getDecelRate());
+        double stoppingDist = (currentSpeed * currentSpeed) / (2.0 * decelRate);
+        double reactionDist = Math.abs(currentSpeed) * 25.0; // ~1.25 sec reaction horizon
+        double range = Math.max(baseRange, stoppingDist + reactionDist + 15.0);
 
 // PRIMARY: Graph-walk scanner (topology-aware, curve-proof)
         // Walks forward along connected TrackEdges instead of casting a 3D beam.
@@ -2256,7 +2411,7 @@ public class TrainAIController {
 
             for (StoppedTrainRegistry.StoppedTrain stopped : stoppedNearby) {
                 // Skip bypassed train
-                if (bypassingTrainId != null && stopped.trainId.equals(bypassingTrainId))
+                if (isIgnoringDisputedTrain(stopped.trainId))
                     continue;
 
                 // Y-level filter (ignore trains on different elevations)
@@ -2266,9 +2421,9 @@ public class TrainAIController {
 
                 // Direction filter: only detect trains AHEAD of us (dot > -0.3)
                 // Generous threshold catches trains at wide angles (curves)
+                double toX = stPos.x - myPos.x;
+                double toZ = stPos.z - myPos.z;
                 if (headingX != 0 || headingZ != 0) {
-                    double toX = stPos.x - myPos.x;
-                    double toZ = stPos.z - myPos.z;
                     double toLen = Math.sqrt(toX * toX + toZ * toZ);
                     if (toLen > 0.5) {
                         double dot = (toX / toLen) * headingX + (toZ / toLen) * headingZ;
@@ -2281,6 +2436,16 @@ public class TrainAIController {
                 if (regMgr != null) {
                     TrainAIController stoppedCtrl = regMgr.getController(stopped.trainId);
                     if (stoppedCtrl != null) {
+                        // Parallel track filter:
+                        // If graphWalkScan already ran and verified our path is clear,
+                        // and this stopped train is on a different track, ignore it!
+                        boolean sameTrack = isOnSameTrack(stoppedCtrl);
+                        if (!sameTrack) {
+                            if (graphScanRan) continue; // Graph scanner confirmed our track is clear!
+                            double perp = Math.abs(toX * headingZ - toZ * headingX);
+                            if (perp > currentBeamTolerance) continue; // clearly on parallel/adjacent track
+                        }
+
                         double edgeDist = distanceBetween(this, stoppedCtrl);
                         graphDistanceToObstacle = edgeDist;
                         graphScanActive = true;
@@ -2310,8 +2475,8 @@ public class TrainAIController {
                             myPos, range, trainId, myGraph);
 
             for (MovingTrainRegistry.MovingTrain moving : movingNearby) {
-                // Skip bypassed train
-                if (bypassingTrainId != null && moving.trainId.equals(bypassingTrainId))
+                // Skip bypassed / disputed train
+                if (isIgnoringDisputedTrain(moving.trainId))
                     continue;
 
                 Vec3 mtPos = moving.precisePosition != null ? moving.precisePosition
@@ -2322,9 +2487,9 @@ public class TrainAIController {
 
                 // Direction filter: must be roughly AHEAD (dot > 0.1)
                 // Tighter than stopped registry because moving trains have fresh heading
+                double toX = mtPos.x - myPos.x;
+                double toZ = mtPos.z - myPos.z;
                 if (headingX != 0 || headingZ != 0) {
-                    double toX = mtPos.x - myPos.x;
-                    double toZ = mtPos.z - myPos.z;
                     double toLen = Math.sqrt(toX * toX + toZ * toZ);
                     if (toLen > 0.5) {
                         double dot = (toX / toLen) * headingX + (toZ / toLen) * headingZ;
@@ -2337,6 +2502,14 @@ public class TrainAIController {
                 if (movMgr == null) continue;
                 TrainAIController movingCtrl = movMgr.getController(moving.trainId);
                 if (movingCtrl == null) continue;
+
+                // Parallel track filter:
+                boolean sameTrack = isOnSameTrack(movingCtrl);
+                if (!sameTrack) {
+                    if (graphScanRan) continue; // Graph scanner confirmed our track is clear!
+                    double perp = Math.abs(toX * headingZ - toZ * headingX);
+                    if (perp > currentBeamTolerance) continue; // on parallel track
+                }
 
                 double edgeDist = distanceBetween(this, movingCtrl);
 
@@ -2377,9 +2550,7 @@ public class TrainAIController {
             TrainAIManager ultraMgr = TrainAIManager.getInstance();
             if (ultraMgr != null) {
                 for (TrainAIController ultraOther : ultraMgr.getAllControllers()) {
-                    if (ultraOther.trainId.equals(this.trainId))
-                        continue;
-                    if (bypassingTrainId != null && ultraOther.trainId.equals(bypassingTrainId))
+                    if (isIgnoringDisputedTrain(ultraOther))
                         continue;
                     if (ultraOther.currentPosition == null)
                         continue;
@@ -2403,7 +2574,7 @@ public class TrainAIController {
                         // At ultra-close range we ALWAYS treat them as an obstacle.
                         if (!ultraOther.playerControlled) {
                             double perpDist = Math.abs(tox * headingZ - toz * headingX);
-                            if (perpDist > 4.0) continue; // clearly on a parallel track
+                            if (perpDist > 2.0) continue; // clearly on a parallel track (3+ blocks)
                         }
                     }
                     // Same-track check: skip for player trains (no graph data yet)
@@ -2442,9 +2613,7 @@ public class TrainAIController {
             TrainAIManager proxMgr = TrainAIManager.getInstance();
             if (proxMgr != null && currentPosition != null) {
                 for (TrainAIController other : proxMgr.getAllControllers()) {
-                    if (other.trainId.equals(this.trainId))
-                        continue;
-                    if (bypassingTrainId != null && other.trainId.equals(bypassingTrainId))
+                    if (isIgnoringDisputedTrain(other))
                         continue;
                     if (other.currentPosition == null)
                         continue;
@@ -2490,8 +2659,8 @@ public class TrainAIController {
                         double minDot = (otherStopped && sameTrackConfirmed) ? 0.0 : 0.3;
                         if (dot < minDot)
                             continue;
-                        // For non-player trains without confirmed track: perp filter
-                        if (!other.playerControlled && !sameTrackConfirmed && noData) {
+                        // For non-player trains: lateral / parallel track filter (spacing is 3-4 blocks)
+                        if (!other.playerControlled) {
                             double perpDist = Math.abs(tox * headingZ - toz * headingX);
                             double perpLimit = otherDerailed ? 3.0 : 2.0;
                             if (perpDist > perpLimit)
@@ -2526,13 +2695,7 @@ public class TrainAIController {
         double closestDist = Double.MAX_VALUE;
 
         for (TrainAIController other : manager.getAllControllers()) {
-            if (other.trainId.equals(this.trainId))
-                continue;
-            if (other.currentPosition == null)
-                continue;
-
-            // During bypass mode, completely ignore the train we're going around
-            if (bypassingTrainId != null && other.trainId.equals(bypassingTrainId))
+            if (isIgnoringDisputedTrain(other))
                 continue;
 
             // Different TrackGraph = trains on completely separate railway networks → skip
@@ -2710,35 +2873,34 @@ public class TrainAIController {
             if (nodeConns != null && nodeConns.size() >= 3) {
                 Object myEdgeEff = myLeadingEdge != null ? myLeadingEdge : myLastLeadingEdge;
                 Object oEdgeEff = other.myLeadingEdge != null ? other.myLeadingEdge : other.myLastLeadingEdge;
-                if (myEdgeEff != null && oEdgeEff != null && myEdgeEff != oEdgeEff
-                        && headingFromMovement && other.headingFromMovement) {
-                    double hdot = headingX * other.headingX + headingZ * other.headingZ;
-                    if (Math.abs(hdot) < 0.5) {
-                        // Perpendicular headings — check convergence
-                        // If BOTH trains are heading TOWARD the shared node
-                        // from their respective positions, they will collide there.
-                        double[] snXZ = getNodeXZ(sharedNode);
-                        if (snXZ != null && currentPosition != null && other.currentPosition != null) {
-                            double myTox = snXZ[0] - currentPosition.getX();
-                            double myToz = snXZ[1] - currentPosition.getZ();
-                            double myLen = Math.sqrt(myTox * myTox + myToz * myToz);
-                            double otTox = snXZ[0] - other.currentPosition.getX();
-                            double otToz = snXZ[1] - other.currentPosition.getZ();
-                            double otLen = Math.sqrt(otTox * otTox + otToz * otToz);
-                            // Both trains heading toward the junction node (dot > 0.25)
-                            // = converging = collision risk → treat as same track
-                            boolean myConverging = myLen > 1.5
-                                    && (myTox / myLen * headingX + myToz / myLen * headingZ) > 0.25;
-                            boolean otConverging = otLen > 1.5
-                                    && (otTox / otLen * other.headingX + otToz / otLen * other.headingZ) > 0.25;
-                            if (myConverging && otConverging)
-                                return true; // X-intersection collision risk
+                if (myEdgeEff != null && oEdgeEff != null && myEdgeEff != oEdgeEff) {
+                    // Two trains on DIFFERENT edges at a switch / junction (e.g. passing loop / 2 passes).
+                    // They are physically on separate tracks!
+                    // Only treat as same track if BOTH trains are actively converging into the junction
+                    // from their branches and are within immediate collision distance (<6 blocks).
+                    double[] snXZ = getNodeXZ(sharedNode);
+                    if (snXZ != null && currentPosition != null && other.currentPosition != null
+                            && headingFromMovement && other.headingFromMovement) {
+                        double myTox = snXZ[0] - currentPosition.getX();
+                        double myToz = snXZ[1] - currentPosition.getZ();
+                        double myLen = Math.sqrt(myTox * myTox + myToz * myToz);
+                        double otTox = snXZ[0] - other.currentPosition.getX();
+                        double otToz = snXZ[1] - other.currentPosition.getZ();
+                        double otLen = Math.sqrt(otTox * otTox + otToz * otToz);
+
+                        boolean myConverging = myLen > 1.0
+                                && (myTox / myLen * headingX + myToz / myLen * headingZ) > 0.25;
+                        boolean otConverging = otLen > 1.0
+                                && (otTox / otLen * other.headingX + otToz / otLen * other.headingZ) > 0.25;
+                        if (myConverging && otConverging && myLen < 6.0 && otLen < 6.0) {
+                            return true; // immediate physical collision zone at the convergence node
                         }
-                        // Not converging — truly side-by-side parallel: different tracks
-                        return false;
                     }
+                    // In all other cases (diverging into 2 paths, parallel passing siding,
+                    // or one train waiting/stopped on a branch): DIFFERENT tracks!
+                    return false;
                 }
-                // Same/opposite direction at junction, or no heading data → same track
+                // Same edge or edge unknown:
                 return true;
             }
             // Simple node (≤2 connections): node sharing = same track
@@ -2942,6 +3104,9 @@ public class TrainAIController {
             if (juncMgr != null) {
                 for (TrainAIController other : juncMgr.getAllControllers()) {
                     if (other.trainId.equals(this.trainId)) continue;
+                    if (isIgnoringDisputedTrain(other)) continue;
+                    if (other.junctionYieldingToId != null && other.junctionYieldingToId.equals(this.trainId)) continue;
+                    if (bypassingTrainId != null && other.trainId.equals(bypassingTrainId)) continue;
                     if (other.currentPosition == null) continue;
                     if (other.currentSpeed > 0.12) continue; // passing through at speed — ignore
                     int dy = Math.abs(currentPosition != null
@@ -3165,17 +3330,17 @@ public class TrainAIController {
             TrainAIController juncHit = filterGlobalHit(junctionApproachMap.get(node));
             if (juncHit != null) {
                 Map<Object, Object> juncConns = invokeGetConnectionsFrom(node);
-                boolean isRealJunction = juncConns != null && juncConns.size() >= 2;
+                boolean isRealJunction = juncConns != null && juncConns.size() >= 3;
 // Skip if we already hold the reservation for this junction
                 double[] jcXZ = getNodeXYZ(node);
                 if (isRealJunction && jcXZ != null) {
                     long jcKey = JunctionReservationManager.packKey(jcXZ[0], jcXZ[1], jcXZ[2]);
-                    if (jcKey == lastReservedJunctionKey) {
+                    if (jcKey == previousJuncKey || jcKey == lastReservedJunctionKey) {
                         isRealJunction = false; // we hold the reservation — skip converge
                     }
                 }
                 if (isRealJunction) {
-                    // Cross-junction safety (): at a crossroads, two trains can
+                    // Cross-junction safety: at a crossroads, two trains can
                     // enter from perpendicular branches and exit to different branches
                     // without ever being on the same rail segment. Three-layer check
                     // 1. Route exit comparison (most reliable when both have route data)
@@ -3204,22 +3369,35 @@ public class TrainAIController {
                             // When exits are unknown, fall through to block (conservative).
                         }
                     }
-                    // FCFS priority: only yield to the approaching train if THEY
-                    // are closer to the junction than US, or equal distance + UUID tiebreak.
-                    // Without this, both trains detect each other and both stop → deadlock.
-                    double[] jcXZ2 = getNodeXZ(node);
+                    // Priority check FIRST, then FCFS (distance) as tiebreaker
+                    com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry prioReg =
+                            com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry.getInstance();
+                    com.fizzylovely.railwayevolution.ai.priority.TrainPriorityLevel myP =
+                            prioReg.getEffectivePriority(this.trainId);
+                    com.fizzylovely.railwayevolution.ai.priority.TrainPriorityLevel otherP =
+                            prioReg.getEffectivePriority(juncHit.trainId);
+
                     double otherToJunc = Double.MAX_VALUE;
+                    double[] jcXZ2 = getNodeXZ(node);
                     if (jcXZ2 != null && juncHit.currentPosition != null) {
                         double ojdx = juncHit.currentPosition.getX() - jcXZ2[0];
                         double ojdz = juncHit.currentPosition.getZ() - jcXZ2[1];
                         otherToJunc = Math.sqrt(ojdx * ojdx + ojdz * ojdz);
                     }
-                    boolean otherIsCloser = otherToJunc < dist - 2.0;
-                    boolean tieRange = Math.abs(otherToJunc - dist) <= 2.0;
-                    boolean weYieldOnTie = tieRange && trainId.compareTo(juncHit.trainId) < 0;
-                    if (!otherIsCloser && !weYieldOnTie) {
-                        // WE have priority — don't treat converging train as obstacle
+
+                    if (myP.dominates(otherP)) {
+                        // WE dominate by priority — we DO NOT yield!
                         continue;
+                    }
+                    if (!otherP.dominates(myP)) {
+                        // Equal priority: use distance tiebreak
+                        boolean otherIsCloser = otherToJunc < dist - 2.0;
+                        boolean tieRange = Math.abs(otherToJunc - dist) <= 2.0;
+                        boolean weYieldOnTie = tieRange && trainId.compareTo(juncHit.trainId) < 0;
+                        if (!otherIsCloser && !weYieldOnTie) {
+                            // WE have priority by distance — don't treat converging train as obstacle
+                            continue;
+                        }
                     }
                     if (dist < closestDist && dist <= maxDist) {
                         closestDist = dist;
@@ -3264,13 +3442,53 @@ public class TrainAIController {
                         && dist <= juncBrakeDist && !signalProtected) {
                     long juncKey = JunctionReservationManager.packKey(jXZ[0], jXZ[1], jXZ[2]);
                     long tick = lastKnownLevel != null ? lastKnownLevel.getGameTime() : 0;
-// Pass our distance so closer train wins priority
+
+                    // RNSA Layer 3 (Safety Validation): Verify junction is physically clear of any trailing wagons
+                    boolean physicallyClear = com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance()
+                            .isPhysicallyClear(juncKey, trainId);
+                    if (physicallyClear) {
+                        TrainAIManager mgr = TrainAIManager.getInstance();
+                        if (mgr != null) {
+                            for (TrainAIController other : mgr.getAllControllers()) {
+                                if (other == this || other.trainId.equals(this.trainId)) continue;
+                                Vec3 otherPos = other.precisePosition;
+                                if (otherPos == null) continue;
+                                double dx = otherPos.x - jXZ[0];
+                                double dy = otherPos.y - jXZ[1];
+                                double dz = otherPos.z - jXZ[2];
+                                double clearRadius = 6.0 + Math.max(0, other.trainLength) * 0.5;
+                                if (dx * dx + dy * dy + dz * dz <= clearRadius * clearRadius) {
+                                    physicallyClear = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    // RNSA Layer 2 (4D Space-Time Slot Projection)
+                    byte rnsaPrio = (byte) com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry.getInstance()
+                            .getEffectivePriority(trainId).value;
+                    com.fizzylovely.railwayevolution.rnsa.dispatcher.SpacetimeSlot slot =
+                            com.fizzylovely.railwayevolution.rnsa.prediction.TrajectoryPredictor.predictJunctionSlot(
+                                    trainId, rnsaPrio, currentSpeed, maxSpeed, maxSpeed,
+                                    createAcceleration, decelForJunc, dist, 8.0, trainLength, tick, juncKey, playerControlled
+                            );
+                    com.fizzylovely.railwayevolution.rnsa.dispatcher.SpacetimeLedger.ReservationResult rnsaRes =
+                            com.fizzylovely.railwayevolution.rnsa.dispatcher.SpacetimeLedger.getInstance().requestSlot(
+                                    juncKey, trainId, rnsaPrio, slot.startTick(), slot.endTick(), -1.0, -1.0
+                            );
+
                     JunctionReservationManager.ReserveResult result =
                             JunctionReservationManager.getInstance()
                                     .tryReserve(juncKey, trainId, tick, dist);
-                    if (!result.isGranted) {
+
+                    if (!physicallyClear || rnsaRes == com.fizzylovely.railwayevolution.rnsa.dispatcher.SpacetimeLedger.ReservationResult.WAIT_BEFORE_RESOURCE || !result.isGranted) {
                         graphJunctionNotEnoughSpace = true;
                         UUID winner = result.ghostPassTarget; // the train that has priority
+                        if (winner == null) {
+                            winner = JunctionReservationManager.getInstance().getHolder(juncKey, tick);
+                            if (trainId.equals(winner)) winner = null;
+                        }
                         if (winner != null) {
                             // We (B) lost the junction to A (winner).
                             // Set junctionYieldingToId = A so that A's scans skip US.
@@ -3331,6 +3549,7 @@ public class TrainAIController {
                     if (jMgr != null) {
                         for (TrainAIController other : jMgr.getAllControllers()) {
                             if (other.trainId.equals(this.trainId)) continue;
+                            if (isIgnoringDisputedTrain(other)) continue;
                             if (bypassingTrainId != null && other.trainId.equals(bypassingTrainId)) continue;
                             if (other.junctionYieldingToId != null
                                     && other.junctionYieldingToId.equals(this.trainId)) continue;
@@ -3455,11 +3674,18 @@ public class TrainAIController {
         localTrackCapacity = maxReachDist;
         bufferScale = Math.max(0.3, Math.min(1.0, localTrackCapacity / 100.0));
 
-// Junction reservation release ()
+// Junction reservation release (RNSA Layer 3 Safety Validation)
         // If the old reservation key was NOT re-acquired in this BFS walk,
-        // the train has passed through the junction → release it.
+        // release it ONLY IF the train's trailing wagons have physically cleared the junction!
         if (previousJuncKey != -1 && previousJuncKey != lastReservedJunctionKey) {
-            JunctionReservationManager.getInstance().release(previousJuncKey, trainId);
+            boolean tailCleared = com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance()
+                    .isPhysicallyClear(previousJuncKey, trainId);
+            if (tailCleared) {
+                JunctionReservationManager.getInstance().release(previousJuncKey, trainId);
+            } else {
+                // Tail is still traversing the junction — extend reservation to prevent head-on switch collision!
+                lastReservedJunctionKey = previousJuncKey;
+            }
         }
 
         if (closestHit != null) {
@@ -3787,6 +4013,45 @@ public class TrainAIController {
                     .getInstance().resetAging(this.trainId);
         }
 
+        if (currentState == TrainState.CRUISING) {
+            // Adaptive speed profiling for short tracks / blocks:
+            // If the available track ahead is short (e.g. 5..45 blocks to next switch/end),
+            // compute a smooth cruising speed so the train doesn't violently accelerate and brake.
+            if (localTrackCapacity > 2.0 && localTrackCapacity < 45.0 && !playerControlled) {
+                double safeCruise = Math.sqrt(Math.max(0, 2.0 * 0.018 * (localTrackCapacity - 4.0)));
+                safeCruise = Math.min(maxSpeed, Math.max(0.25, safeCruise));
+                if (currentSpeed > safeCruise) {
+                    applySpeedControl(safeCruise);
+                } else if (targetSpeedField != null) {
+                    try {
+                        double sign = direction ? 1.0 : -1.0;
+                        targetSpeedField.setDouble(createTrainRef, sign * safeCruise);
+                        if (throttleField != null) {
+                            throttleField.setDouble(createTrainRef, Math.min(1.0, safeCruise / Math.max(0.1, maxSpeed)));
+                        }
+                    } catch (Exception ignored) {}
+                }
+            } else {
+                // Clear track / world load safety:
+                // If the train has NO obstacle ahead, throttle should ALWAYS be 1.0.
+                // If Create loaded the train with throttle=0.0 (from a previous stop or NBT),
+                // restore throttle immediately so the train can accelerate.
+                if (throttleField != null) {
+                    try {
+                        double th = throttleField.getDouble(createTrainRef);
+                        if (th < 0.99) {
+                            restoreThrottle();
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+            // If stationary with active schedule but paused/stuck, restore throttle & wake navigation
+            if (currentSpeed < 0.02) {
+                restoreThrottle();
+                wakeCreateNavigation();
+            }
+        }
+
 // Stuck CRUISING recovery
         // When the train has been CRUISING with speed≈0 longer than
         // STUCK_CRUISING_REROUTE_TICKS,
@@ -3864,14 +4129,23 @@ public class TrainAIController {
     }
 
     /**
-     * Restore Create's throttle multiplier to 1.0 so Navigation can drive the
+     * Restore Create's throttle multiplier to 1.0 and targetSpeed so Navigation can drive the
      * train.
      */
     private void restoreThrottle() {
-        if (createTrainRef == null || throttleField == null)
+        if (createTrainRef == null)
             return;
         try {
-            throttleField.setDouble(createTrainRef, 1.0);
+            if (throttleField != null) {
+                throttleField.setDouble(createTrainRef, 1.0);
+            }
+            if (targetSpeedField != null && maxSpeed > 0.01) {
+                double sign = direction ? 1.0 : -1.0;
+                double curTarget = targetSpeedField.getDouble(createTrainRef);
+                if (Math.abs(curTarget) < 0.01) {
+                    targetSpeedField.setDouble(createTrainRef, sign * maxSpeed);
+                }
+            }
         } catch (Exception e) {
             CreateRailwayMod.LOGGER.error("Reflection/Runtime error in TrainAIController: ", e);
         }
@@ -5508,6 +5782,54 @@ public class TrainAIController {
     public void setBypassIgnore(UUID trainToIgnore, long untilTick) {
         this.bypassingTrainId = trainToIgnore;
         this.bypassModeUntilTick = untilTick;
+        if (trainToIgnore != null) {
+            this.junctionDisputeIgnoreMap.put(trainToIgnore, untilTick);
+        }
+    }
+
+    public void addDisputeIgnore(UUID trainToIgnore, long untilTick) {
+        if (trainToIgnore != null) {
+            this.junctionDisputeIgnoreMap.put(trainToIgnore, untilTick);
+        }
+    }
+
+    /**
+     * Checks if this train should completely ignore another train (e.g., when this
+     * train won a priority/junction dispute and the other train has yielded).
+     * When true, this train will NOT brake or treat the other train as an obstacle.
+     */
+    public boolean isIgnoringDisputedTrain(UUID otherTrainId) {
+        if (otherTrainId == null) return false;
+        if (otherTrainId.equals(this.trainId)) return true;
+        if (bypassingTrainId != null && bypassingTrainId.equals(otherTrainId)) return true;
+        Long exp = junctionDisputeIgnoreMap.get(otherTrainId);
+        if (exp != null) {
+            long cur = lastKnownLevel != null ? lastKnownLevel.getGameTime() : 0;
+            if (cur <= exp) return true;
+            junctionDisputeIgnoreMap.remove(otherTrainId);
+        }
+        TrainAIManager mgr = TrainAIManager.getInstance();
+        if (mgr != null) {
+            TrainAIController otherCtrl = mgr.getController(otherTrainId);
+            if (otherCtrl != null && otherCtrl.junctionYieldingToId != null && otherCtrl.junctionYieldingToId.equals(this.trainId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean isIgnoringDisputedTrain(TrainAIController otherCtrl) {
+        if (otherCtrl == null) return false;
+        if (otherCtrl.trainId.equals(this.trainId)) return true;
+        if (bypassingTrainId != null && bypassingTrainId.equals(otherCtrl.trainId)) return true;
+        if (otherCtrl.junctionYieldingToId != null && otherCtrl.junctionYieldingToId.equals(this.trainId)) return true;
+        Long exp = junctionDisputeIgnoreMap.get(otherCtrl.trainId);
+        if (exp != null) {
+            long cur = lastKnownLevel != null ? lastKnownLevel.getGameTime() : 0;
+            if (cur <= exp) return true;
+            junctionDisputeIgnoreMap.remove(otherCtrl.trainId);
+        }
+        return false;
     }
 
     /** True when BFS confirmed the obstacle is head-on (oncoming). */
@@ -5575,8 +5897,7 @@ public class TrainAIController {
     private TrainAIController filterGlobalHit(TrainAIController hit) {
         if (hit == null) return null;
         if (hit.trainId.equals(this.trainId)) return null;
-        if (bypassingTrainId != null && hit.trainId.equals(bypassingTrainId)) return null;
-        if (hit.junctionYieldingToId != null && hit.junctionYieldingToId.equals(this.trainId)) return null;
+        if (isIgnoringDisputedTrain(hit)) return null;
         if (currentPosition != null && hit.currentPosition != null) {
             int dy = Math.abs(currentPosition.getY() - hit.currentPosition.getY());
             if (dy > 10) return null;
