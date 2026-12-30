@@ -4,12 +4,7 @@ import net.minecraft.core.BlockPos;
 
 import java.util.UUID;
 
-/**
- * Represents a single track segment reservation in the Virtual Block System (VBS).
- *
- * A reservation locks a directed segment (segmentStart → segmentEnd) for one train.
- * Reservations expire after TTL ticks as a safety net against stale locks.
- */
+// Represents a single track segment reservation in the Virtual Block
 public class TrackReservation {
 
     private final UUID ownerTrainId;
@@ -31,7 +26,7 @@ public class TrackReservation {
         this.segmentKey   = buildKey(segmentStart, segmentEnd);
     }
 
-    /** Normalized, direction-agnostic key so A→B and B→A map to the same slot. */
+    // Normalized, direction-agnostic key so A->B and B->A map to the same
     private static String buildKey(BlockPos a, BlockPos b) {
         int cmp = a.compareTo(b);
         BlockPos first  = cmp <= 0 ? a : b;
@@ -39,18 +34,18 @@ public class TrackReservation {
         return first.toShortString() + "|" + second.toShortString();
     }
 
-    /** Returns true if this reservation conflicts head-on with another (opposite direction). */
+    // Returns true if this reservation conflicts head-on with another
     public boolean isHeadOnConflict(TrackReservation other) {
         return this.segmentKey.equals(other.segmentKey)
                 && this.forward != other.forward;
     }
 
-    /** Renew the TTL so the reservation doesn't expire while the train is still here. */
+    // Renew the TTL so the reservation doesn't expire while the train is
     public void renew(long currentTick, long ttlTicks) {
         this.expiryTick = currentTick + ttlTicks;
     }
 
-    /** Mark the reservation as released (train left the segment). */
+    // Mark the reservation as released (train left the segment).
     public void release() {
         this.active = false;
     }

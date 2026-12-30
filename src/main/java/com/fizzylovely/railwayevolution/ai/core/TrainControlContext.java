@@ -7,23 +7,14 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
 
-/**
- * TrainControlContext — иммутабельный снимок состояния поезда за текущий тик.
- *
- * Создаётся ОДИН экземпляр на контроллер и переиспользуется каждый тик
- * методом {@link #reset()}. Нулевых аллокаций в горячем пути.
- *
- * Заполняется в TrainAIController.tick() из ITrainHandle перед вызовом StateMachine.
- * Читается состояниями State Machine и PerceptionEngine (read-only).
- *
- */
+// TrainControlContext - иммутабельный снимок состояния поезда за
 public final class TrainControlContext {
 
 // Временна́я метка
     public long        currentTick;
     public ServerLevel level;
 
-// Ссылка на наш хэндл (только для вызова команд — setSpeed и т.п.)
+// Ссылка на наш хэндл (только для вызова команд - setSpeed и т.п.)
     public ITrainHandle selfHandle;
 
 // Кинематика
@@ -55,22 +46,13 @@ public final class TrainControlContext {
 
 // Результаты PerceptionEngine
 
-    /**
-     * Обнаруженное препятствие. null = путь свободен.
-     * Заполняется PerceptionEngine перед вызовом StateMachine.tick().
-     */
+    // Обнаруженное препятствие. null = путь свободен.
     @Nullable public ObstacleProfile obstacleProfile;
 
-    /**
-     * Обнаружен ли позади нас поезд (reverse path check).
-     * Используется для "sandwiched" определения.
-     */
+    // Обнаружен ли позади нас поезд (reverse path check).
     public boolean spaceAvailableBehind;
 
-    /**
-     * Поезд "зажат": препятствие спереди И поезд сзади,
-     * и расстояние спереди ≤ JAM_FORWARD_THRESHOLD.
-     */
+    // Поезд "зажат": препятствие спереди И поезд сзади,
     public boolean sandwiched;
 
 // Состояние перекрёстка
@@ -83,47 +65,25 @@ public final class TrainControlContext {
     public boolean isWrongWay;         // едем против нормального направления ребра
 
 // FLOW_FOLLOWER данные
-    /**
-     * true если обнаруженный поезд едет В ТОМ ЖЕ направлении что и мы,
-     * и его скорость ≥ нашей → можем "ехать в потоке" вместо полного останова.
-     */
     public boolean obstacleIsFlowCandidate;
 
-    /**
-     * Целевая скорость для FLOW_FOLLOWER режима (скорость лидера).
-     * Устанавливается PerceptionEngine при obstacleIsFlowCandidate=true.
-     */
+    // Целевая скорость для FLOW_FOLLOWER режима (скорость лидера).
     public double flowLeaderSpeed;
 
-    /**
-     * true если лидер потока — поезд под управлением игрока.
-     * SafetyManager будет агрессивнее следить за внезапными торможениями.
-     */
+    // true если лидер потока - поезд под управлением игрока.
     public boolean flowLeaderIsPlayer;
 
 // Приоритет
-    /**
-     * Эффективный приоритет нашего поезда за этот тик.
-     * Заполняется из ITrainHandle.getPriority() в fillFrom().
-     * Используется в AnalyzingObstacleState и YieldingState для yield-решений.
-     */
     public TrainPriorityLevel selfPriority;
 
-    /**
-     * Эффективный приоритет обнаруженного препятствия.
-     * Заполняется PerceptionEngine из ObstacleProfile.obstaclePriority.
-     * null если нет препятствия.
-     */
+    // Эффективный приоритет обнаруженного препятствия.
     public TrainPriorityLevel obstaclePriority;
 
 // Константы
     public static final double JAM_FORWARD_THRESHOLD = 15.0; // блоки
 
 
-    /**
-     * Сброс в начало тика. Вызывается TrainAIController ДО заполнения.
-     * Нулевых аллокаций — только присваивания примитивов и null-ов.
-     */
+    // Сброс в начало тика. Вызывается TrainAIController ДО заполнения.
     public void reset() {
         currentTick = 0;
         level = null;
@@ -170,9 +130,7 @@ public final class TrainControlContext {
         obstaclePriority = TrainPriorityLevel.NORMAL;
     }
 
-    /**
-     * Заполнить кинематику из хэндла. Вызывается после reset().
-     */
+    // Заполнить кинематику из хэндла. Вызывается после reset().
     public void fillFrom(ITrainHandle handle, long tick, ServerLevel lvl) {
         this.currentTick     = tick;
         this.level           = lvl;

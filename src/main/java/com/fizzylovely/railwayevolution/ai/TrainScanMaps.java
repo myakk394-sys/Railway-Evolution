@@ -2,18 +2,7 @@ package com.fizzylovely.railwayevolution.ai;
 
 import java.util.IdentityHashMap;
 
-/**
- * Global per-tick scan maps (, updated ) — built once by
- * TrainAIManager, consumed by each TrainAIController.graphWalkScan().
- *
- * Replaces per-controller O(n) map-building loops with O(1) lookups.
- * All maps use IdentityHashMap because Create's TrackEdge / TrackNode
- * objects are compared by reference identity, not equals().
- *
- * edgeToTrain now stores EdgeOccupancy (multi-train)
- * instead of a single TrainAIController. Pool of 128 EdgeOccupancy
- * objects eliminates per-tick allocations.
- */
+// Global per-tick scan maps (, updated ) - built once by
 public final class TrainScanMaps {
 
 // EdgeOccupancy pool (ation)
@@ -27,11 +16,7 @@ public final class TrainScanMaps {
         }
     }
 
-    /**
-     * Acquire a cleared EdgeOccupancy from the pool.
-     * If pool is exhausted, wraps around (overwrites oldest — extremely unlikely
-     * with 128 slots and typical train counts < 64).
-     */
+    // Acquire a cleared EdgeOccupancy from the pool.
     public EdgeOccupancy acquireOccupancy() {
         EdgeOccupancy occ = pool[poolPtr % POOL_SIZE];
         occ.clear();
@@ -41,23 +26,19 @@ public final class TrainScanMaps {
 
 // Maps
 
-    /**
-     * edge (identity) → EdgeOccupancy with all controllers on this edge.
-     * : Changed from single TrainAIController to EdgeOccupancy
-     * to support multiple trains on the same edge (e.g. leading + trailing).
-     */
+    // edge (identity) -> EdgeOccupancy with all controllers on this edge.
     public final IdentityHashMap<Object, EdgeOccupancy> edgeToTrain = new IdentityHashMap<>();
 
-    /** reverse edge (identity) → controller traveling in the opposite direction. */
+    // reverse edge (identity) -> controller traveling in the opposite
     public final IdentityHashMap<Object, TrainAIController> reverseEdgeMap = new IdentityHashMap<>();
 
-    /** junction node → approaching controller from a side branch. */
+    // junction node -> approaching controller from a side branch.
     public final IdentityHashMap<Object, TrainAIController> junctionApproachMap = new IdentityHashMap<>();
 
-    /** junction node → physical distance from approaching controller to the junction. */
+    // junction node -> physical distance from approaching controller to the
     public final IdentityHashMap<Object, Double> junctionApproachDist = new IdentityHashMap<>();
 
-    /** Wipe all maps and reset pool pointer for re-population on the next tick. */
+    // Wipe all maps and reset pool pointer for re-population on the next
     public void clear() {
         edgeToTrain.clear();
         reverseEdgeMap.clear();

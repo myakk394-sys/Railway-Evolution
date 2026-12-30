@@ -7,9 +7,7 @@ import com.fizzylovely.railwayevolution.ai.core.TrainControlContext;
 import java.util.EnumMap;
 import java.util.Map;
 
-/**
- * Конечный автомат управления поездом.
- */
+// Конечный автомат управления поездом.
 public final class TrainControlStateMachine {
 
     private final Map<TrainStateId, TrainControlState> states;
@@ -74,10 +72,7 @@ public final class TrainControlStateMachine {
         }
     }
 
-    /**
-     * Принудительный переход в заданное состояние.
-     * Используется внешним кодом (например, TrainAIController при тайм-аутах).
-     */
+    // Принудительный переход в заданное состояние.
     public void forceTransition(TrainStateId targetId, TrainControlContext ctx) {
         if (targetId != currentState.getId()) {
             transitionTo(targetId, ctx);
@@ -111,7 +106,7 @@ public final class TrainControlStateMachine {
     public long         getStateEnteredTick()     { return stateEnteredTick; }
     public SafetyManager getSafetyManager()       { return safety; }
 
-    /** Время нахождения в текущем состоянии (тики). */
+    // Время нахождения в текущем состоянии (тики).
     public long getTimeInCurrentState(long currentTick) {
         return currentTick - stateEnteredTick;
     }

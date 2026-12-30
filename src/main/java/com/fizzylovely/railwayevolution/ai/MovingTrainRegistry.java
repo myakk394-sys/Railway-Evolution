@@ -10,31 +10,12 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Global registry of all MOVING trains — complements StoppedTrainRegistry.
- *
- * Together they cover ALL trains
- * - StoppedTrainRegistry: speed < 0.02 or derailed
- * - MovingTrainRegistry:  speed >= 0.02 and not derailed
- *
- * Why needed
- * - BFS graph walk misses trains during edge transitions (TravellingPoint updates lag)
- * - Beam scan misses trains on curves (heading doesn't follow track geometry)
- * - This registry provides a pure position+velocity fallback that works regardless
- *   of track topology, heading alignment, or Create's internal state.
- *
- * Does NOT replace BFS/beam — used as an additional safety layer in scanForObstacleController.
- *
- * Thread-safe via ConcurrentHashMap.
- *
- */
+// Global registry of all MOVING trains - complements
 public class MovingTrainRegistry {
 
     private static final MovingTrainRegistry INSTANCE = new MovingTrainRegistry();
 
-    /**
-     * Reused entry updated in place while a train remains moving.
-     */
+    // Reused entry updated in place while a train remains moving.
     public static class MovingTrain {
         public final UUID trainId;
         public Vec3 precisePosition;
@@ -73,10 +54,7 @@ public class MovingTrainRegistry {
             this.lastUpdateTick = lastUpdateTick;
         }
 
-        /**
-         * Predict where this train will be in `ticks` ticks from now.
-         * Simple linear extrapolation along heading vector.
-         */
+        // Predict where this train will be in `ticks` ticks from now.
         public Vec3 predictPosition(int ticks) {
             if (precisePosition == null) return null;
             return precisePosition.add(
@@ -86,7 +64,7 @@ public class MovingTrainRegistry {
         }
     }
 
-    /** distance comparator — reused across getNearby() calls. */
+    // distance comparator - reused across getNearby() calls.
     private static final class DistanceComparator implements java.util.Comparator<MovingTrain> {
         Vec3 origin;
         @Override
@@ -104,11 +82,7 @@ public class MovingTrainRegistry {
         return INSTANCE;
     }
 
-    /**
-     * Called every tick by each TrainAIController after updateTrainData().
-     * Moving trains (speed >= 0.02, not derailed) are registered here.
-     * Stopped/derailed trains are removed (they go to StoppedTrainRegistry).
-     */
+    // Called every tick by each TrainAIController after updateTrainData().
     public void update(UUID trainId, double speed, Vec3 precisePosition,
                        BlockPos blockPosition, int trainLength,
                        double headingX, double headingZ,
@@ -118,7 +92,7 @@ public class MovingTrainRegistry {
         }
 
         if (speed >= 0.02 && !derailed) {
-            // Train is moving → register/update
+            // Train is moving -> register/update
             MovingTrain existing = registry.get(trainId);
             if (existing == null) {
                 registry.put(trainId, new MovingTrain(
@@ -130,33 +104,22 @@ public class MovingTrainRegistry {
                         headingX, headingZ, speed, graphRef, currentTick);
             }
         } else {
-            // Train stopped or crashed → remove from moving registry
+            // Train stopped or crashed -> remove from moving registry
             registry.remove(trainId);
         }
     }
 
-    /**
-     * Remove a train (despawn/destroy).
-     */
+    // Remove a train (despawn/destroy).
     public void remove(UUID trainId) {
         registry.remove(trainId);
     }
 
-    /**
-     * Find all moving trains within `range` blocks (center-to-center).
-     * Sorted by distance (nearest first).
-     *
-     * @param position  center position to search from
-     * @param range     max center-to-center distance
-     * @param excludeId UUID to exclude (the querying train)
-     * @param graphRef  querying train's TrackGraph (null = match all)
-     * @return list of moving trains within range
-     */
+    // Find all moving trains within `range` blocks (center-to-center).
     public List<MovingTrain> getNearby(Vec3 position, double range,
                                        UUID excludeId, Object graphRef) {
-        if (position == null) return List.of();
+        if (position == null || registry.isEmpty()) return List.of();
 
-        List<MovingTrain> result = new ArrayList<>();
+        List<MovingTrain> result = null;
         double rangeSq = range * range;
 
         for (MovingTrain mt : registry.values()) {
@@ -173,23 +136,21 @@ public class MovingTrainRegistry {
 
             double distSq = position.distanceToSqr(mtPos);
             if (distSq <= rangeSq) {
+                if (result == null) result = new ArrayList<>(4);
                 result.add(mt);
             }
         }
 
-        // Sort nearest first — static comparator
-        DIST_CMP.origin = position;
-        result.sort(DIST_CMP);
+        if (result == null) return List.of();
+        if (result.size() > 1) {
+            DIST_CMP.origin = position;
+            result.sort(DIST_CMP);
+        }
 
         return result;
     }
 
-    /**
-     * Check if two moving trains are on a COLLISION COURSE.
-     * Uses Time-To-Collision (TTC) prediction.
-     *
-     * @return estimated TTC in ticks, or Integer.MAX_VALUE if no collision predicted
-     */
+    // Check if two moving trains are on a COLLISION COURSE.
     public static int estimateTTC(MovingTrain a, MovingTrain b) {
         if (a.precisePosition == null || b.precisePosition == null) return Integer.MAX_VALUE;
         if (a.speed < 0.01 && b.speed < 0.01) return Integer.MAX_VALUE;
@@ -211,30 +172,22 @@ public class MovingTrainRegistry {
         return (int) (dist / closingSpeed);
     }
 
-    /**
-     * Get a specific moving train entry.
-     */
+    // Get a specific moving train entry.
     public MovingTrain get(UUID trainId) {
         return registry.get(trainId);
     }
 
-    /**
-     * Get all registered moving trains.
-     */
+    // Get all registered moving trains.
     public Collection<MovingTrain> getAll() {
         return registry.values();
     }
 
-    /**
-     * Count of moving trains.
-     */
+    // Count of moving trains.
     public int size() {
         return registry.size();
     }
 
-    /**
-     * Clear all entries (server stop/reload).
-     */
+    // Clear all entries (server stop/reload).
     public void clear() {
         registry.clear();
     }

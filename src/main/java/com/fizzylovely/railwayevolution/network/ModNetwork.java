@@ -1,9 +1,6 @@
 package com.fizzylovely.railwayevolution.network;
 
-/**
- * Network channel — currently empty in vanilla edition.
- * All network packets have been removed.
- */
+// Network channel - currently empty in vanilla edition.
 public class ModNetwork {
 
     public static void register() {

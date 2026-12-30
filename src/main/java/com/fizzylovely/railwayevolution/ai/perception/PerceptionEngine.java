@@ -7,23 +7,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.UUID;
 
-/**
- * PerceptionEngine — сканирует траекторию поезда без GC-мусора.
- *
- * Алгоритм
- *   1. Multi-layer scan: сначала BFS-граф (точно), затем физический proximity.
- *   2. BFS использует пул объектов (NodeEntry[BFS_QUEUE_SIZE]).
- *   3. Visited-множество через version-array: O(1) сброс без Arrays.fill.
- *   4. Swept Bezier: промежуточные точки кривых проверяются (не только концы).
- *   5. Поезда игрока сканируются идентично AI — через ITrainHandle.
- *
- * Экосистемная интеграция
- *   ObstacleProfile.isFlowCandidate указывает StateMachine перейти в
- *   FLOW_FOLLOWER вместо торможения к нулю.
- *
- * Один экземпляр на TrainAIController (не переиспользуется между поездами).
- *
- */
+// PerceptionEngine - сканирует траекторию поезда без GC-мусора.
 public final class PerceptionEngine {
 
 // BFS пул
@@ -32,8 +16,6 @@ public final class PerceptionEngine {
     private int bfsHead, bfsTail;
 
 // Visited через version (O(1) reset)
-    // Индекс = System.identityHashCode(nodeRef) & (VISITED_SIZE-1)
-    // Значение = currentScanVersion → visited в этом скане
     private static final int VISITED_SIZE   = 1024; // степень двойки
     private final int[]  visitedVersion     = new int[VISITED_SIZE];
     private int          scanVersion        = 0;
@@ -42,7 +24,6 @@ public final class PerceptionEngine {
     private final ObstacleProfile result   = new ObstacleProfile();
 
 // Переиспользуемый proximity-буфер
-    // При proximity-скане не создаём список — итерируем напрямую
     private ITrainHandle[] allHandles      = new ITrainHandle[64];
     private int            allHandlesCount = 0;
 
@@ -63,16 +44,7 @@ public final class PerceptionEngine {
 
     // Главный метод сканирования
 
-    /**
-     * Выполнить скан траектории.
-     *
-     * @param selfHandle   наш поезд (для исключения себя из результатов)
-     * @param ctx          контекст текущего тика (для позиции, вектора, скорости)
-     * @param candidates   все поезда в мире (AI + игроки), включая нас
-     * @param routeNextHop карта маршрута: nodeRef → следующий nodeRef (пустая = без ограничений)
-     * @param maxRange     максимальная дальность (блоки)
-     * @return ObstacleProfile или null если путь чист
-     */
+    // Выполнить скан траектории.
     @Nullable
     public ObstacleProfile scan(
             ITrainHandle selfHandle,
@@ -84,7 +56,7 @@ public final class PerceptionEngine {
         result.clear();
         scanVersion++;
 
-// Layer 1: BFS-граф (только если есть граф)
+// BFS-граф (только если есть граф)
         ITrainGraph graph = selfHandle.getGraph();
         Object node1 = selfHandle.getLeadingNode1Ref();
         Object node2 = selfHandle.getLeadingNode2Ref();
@@ -96,8 +68,7 @@ public final class PerceptionEngine {
             ctx.graphScanRan = true;
         }
 
-// Layer 2: Физический proximity-скан (всегда)
-        // Перебираем candidates — нет аллокаций (итерируем Iterable напрямую)
+// Физический proximity-скан (всегда)
         proximityScan(selfHandle, ctx, candidates, maxRange);
 
 // После заполнения: финальные вычисления
@@ -126,8 +97,7 @@ public final class PerceptionEngine {
             IdentityHashMap<Object, Object> routeNextHop,
             double maxRange) {
 
-        // Построить edgeRef → handle для всех кандидатов (O(N))
-        // Используем allHandles как временный пул — нет аллокаций
+        // Построить edgeRef -> handle для всех кандидатов (O(N))
         buildHandleIndex(self, candidates);
 
         bfsHead = bfsTail = 0;
@@ -169,7 +139,6 @@ public final class PerceptionEngine {
             Object prevNode = entry.prevRef;
 
             // Route-aware фильтр: если карта маршрута содержит curNode,
-            // идём ТОЛЬКО по маршрутному ребру
             Object forcedNext = routeNextHop.get(curNode);
 
             List<IGraphEdgeEntry> edges = graph.getEdgesFrom(curNode, prevNode);
@@ -205,7 +174,6 @@ public final class PerceptionEngine {
                 // Добавляем в очередь BFS
                 if (newDist < maxRange) {
                     // Never let the ring overwrite an unread entry. The current edge
-                    // was still scanned above; only deeper traversal is truncated.
                     if (bfsTail - bfsHead >= BFS_QUEUE_SIZE) {
                         continue;
                     }
@@ -241,7 +209,6 @@ public final class PerceptionEngine {
             if (!leadingMatch && !trailingMatch) continue;
 
             // Use the nearest occupied point on this edge. A long train can span the
-            // scanned edge with its tail after its head has entered the next edge.
             double candidateDist;
             double leadingDist = leadingMatch
                     ? distAtEdgeWithPosition(edge, candidate, distAtEndOfEdge)
@@ -273,10 +240,7 @@ public final class PerceptionEngine {
         }
     }
 
-    /**
-     * Swept Bezier: проверяем промежуточные точки кривой.
-     * Каждая точка проверяется на близость к кандидатам.
-     */
+    // Swept Bezier: проверяем промежуточные точки кривой.
     private void checkCurvePoints(
             ITrainHandle self, ITrackEdge edge,
             Object fromNode, Object toNode,
@@ -315,7 +279,7 @@ public final class PerceptionEngine {
                 double dz = pt.z - candPos.z;
                 double dist2D = Math.sqrt(dx * dx + dz * dz);
 
-                // Если поезд ближе 2 блоков к точке кривой — считаем обнаружением
+                // Если поезд ближе 2 блоков к точке кривой - считаем обнаружением
                 if (dist2D < 2.0) {
                     double mySpeed   = Math.abs(ctx.speed);
                     double cSpeed    = Math.abs(candidate.getSpeed());
@@ -383,8 +347,6 @@ public final class PerceptionEngine {
             double physDist = dist - (self.getTotalLength() * 0.5 + candidate.getTotalLength() * 0.5);
 
             // Если BFS-скан графа путей успешно отработал и подтвердил маршрут,
-            // физический proximity-скан используется ТОЛЬКО как аварийный рубеж (в пределах 3.5 блоков),
-            // чтобы не тормозить из-за поездов на параллельных путях разъездов.
             if (ctx.graphScanRan && !result.hasObstacle() && physDist > 3.5) {
                 continue;
             }
@@ -393,7 +355,6 @@ public final class PerceptionEngine {
             double cSpeed    = Math.abs(candidate.getSpeed());
 
             // Derive the other train's own travel vector from its physical extent.
-            // The vector is reversed when Create reports a negative speed.
             net.minecraft.world.phys.Vec3 cTrail = candidate.getTrailingPosition();
             boolean candidateHeadOn = false;
             if (cTrail != null) {
@@ -407,7 +368,6 @@ public final class PerceptionEngine {
                         chz = -chz;
                     }
                     // Dot of OUR heading with CANDIDATE heading
-                    // Negative → facing each other → head-on
                     double headingDot = hx * chx + hz * chz;
                     candidateHeadOn = headingDot < -0.3; // ~107° cone
                 }
@@ -420,7 +380,6 @@ public final class PerceptionEngine {
             boolean isDep = !candidateHeadOn && closing <= 0.01;
 
             // Только обновляем если ближе чем текущий BFS-результат
-            // (BFS точнее — не перебиваем его физическим без весомой причины)
             if (!ctx.graphScanRan || physDist < result.distance * 0.8) {
                 result.updateIfCloser(
                     candidate.getId(), candidate.isPlayerControlled(),
@@ -436,7 +395,7 @@ public final class PerceptionEngine {
 
     // Вспомогательные методы
 
-    /** Построить массив хэндлов кандидатов (нет аллокаций — переиспользуем поле). */
+    // Построить массив хэндлов кандидатов (нет аллокаций - переиспользуем
     private void buildHandleIndex(ITrainHandle self, Iterable<ITrainHandle> candidates) {
         allHandlesCount = 0;
         for (ITrainHandle h : candidates) {
@@ -450,7 +409,7 @@ public final class PerceptionEngine {
         }
     }
 
-    /** Вычислить дистанцию от нашей позиции до поезда на данном ребре. */
+    // Вычислить дистанцию от нашей позиции до поезда на данном ребре.
     private double distAtEdgeWithPosition(ITrackEdge edge, ITrainHandle candidate,
                                           double distAtEndOfEdge) {
         return distAtEdgeWithPosition(edge, candidate.getLeadingEdgePosition(), distAtEndOfEdge);
@@ -459,23 +418,21 @@ public final class PerceptionEngine {
     private double distAtEdgeWithPosition(ITrackEdge edge, double edgePosition,
                                           double distAtEndOfEdge) {
         // Поезд находится на расстоянии candEdgePos от node1 ребра.
-        // distAtEndOfEdge = дистанция от нас до конца ребра (node2).
-        // Дистанция до поезда = distAtEndOfEdge - (edgeLength - candEdgePos)
         double distInEdge = edge.getLength() - edgePosition;
         return distAtEndOfEdge - distInEdge;
     }
 
-    /** Physical scans are only allowed to bridge trains known to share a TrackGraph. */
+    // Physical scans are only allowed to bridge trains known to share a
     private boolean sharesTrackGraph(@Nullable ITrainGraph myGraph, ITrainHandle candidate) {
         if (myGraph == null) return true;
         ITrainGraph candidateGraph = candidate.getGraph();
         return candidateGraph != null && myGraph.getNativeRef() == candidateGraph.getNativeRef();
     }
 
-    /** Является ли поезд в тупике (parking zone / депо). */
+    // Является ли поезд в тупике (parking zone / депо).
     private boolean isParkingZone(ITrainHandle candidate, ITrainGraph graph) {
         if (!candidate.hasDestination() && Math.abs(candidate.getSpeed()) < 0.05) {
-            // Стоит без маршрута — вероятно, в депо
+            // Стоит без маршрута - вероятно, в депо
             Object node2 = candidate.getLeadingNode2Ref();
             if (node2 != null && graph.getNodeDegree(node2) <= 1) {
                 return true; // тупик
@@ -485,10 +442,6 @@ public final class PerceptionEngine {
     }
 
 // Version-based visited set with open addressing ()
-    // Pre-: simple hash → version, no collision handling.
-    // Two nodes with identityHashCode(a) & 1023 == identityHashCode(b) & 1023
-    // would collide silently → BFS skipped entire graph branches.
-    // Now: linear probing with MAX_PROBES, storing nodeRef for identity check.
 
     private static final int MAX_PROBES = 8;
     private final Object[] visitedNodeRef = new Object[VISITED_SIZE];
@@ -498,7 +451,7 @@ public final class PerceptionEngine {
         for (int probe = 0; probe < MAX_PROBES; probe++) {
             int idx = (hash + probe) & (VISITED_SIZE - 1);
             if (visitedVersion[idx] != scanVersion) {
-                // Empty slot (stale version) — claim it
+                // Empty slot (stale version) - claim it
                 visitedVersion[idx] = scanVersion;
                 visitedNodeRef[idx] = nodeRef;
                 return;
@@ -506,9 +459,9 @@ public final class PerceptionEngine {
             if (visitedNodeRef[idx] == nodeRef) {
                 return; // Already marked by this scan
             }
-            // Collision — try next slot
+            // Collision - try next slot
         }
-        // MAX_PROBES exhausted — overwrite first slot (best effort)
+        // MAX_PROBES exhausted - overwrite first slot (best effort)
         visitedVersion[hash] = scanVersion;
         visitedNodeRef[hash] = nodeRef;
     }
@@ -523,7 +476,7 @@ public final class PerceptionEngine {
             if (visitedNodeRef[idx] == nodeRef) {
                 return true; // Found by identity
             }
-            // Collision with different node — keep probing
+            // Collision with different node - keep probing
         }
         return false; // Probing exhausted — treat as not visited (safe: may re-visit)
     }

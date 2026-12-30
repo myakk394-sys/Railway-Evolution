@@ -4,15 +4,7 @@ import com.fizzylovely.railwayevolution.CreateRailwayMod;
 import com.fizzylovely.railwayevolution.ai.core.TrainControlContext;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * ReversingState — реверсный манёвр: откат назад для разблокировки тупика.
- *
- * Стратегия
- *   1. Откатываемся на reverseDistance блоков назад.
- *   2. После отката — отменяем навигацию (Create перепроложит маршрут).
- *   3. Если за спиной появился поезд — прерываем откат, возврат в YIELDING.
- *
- */
+// ReversingState - реверсный манёвр: откат назад для разблокировки
 public final class ReversingState implements TrainControlState {
 
     private static final double REVERSE_SPEED    = 0.4;  // блоков/тик
@@ -54,7 +46,7 @@ public final class ReversingState implements TrainControlState {
     @Override
     public @Nullable TrainStateId tick(TrainControlContext ctx) {
 
-        // Нет места сзади → прерываем откат
+        // Нет места сзади -> прерываем откат
         if (!ctx.spaceAvailableBehind) {
             CreateRailwayMod.aiDebug("[FSM] {} REVERSING aborted — no space behind", shortId(ctx));
             return TrainStateId.YIELDING;

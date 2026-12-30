@@ -4,16 +4,7 @@ import com.fizzylovely.railwayevolution.CreateRailwayMod;
 import com.fizzylovely.railwayevolution.ai.core.TrainControlContext;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * WaitForClearanceState — буферный стоп в критической зоне.
- *
- * Удерживает полный стоп с гистерезисом: не отпускает до тех пор,
- * пока препятствие не уйдёт за CLEARANCE_THRESHOLD блоков.
- *
- * Гистерезис (wfcDistHistory) предотвращает мерцание между WFC и CRUISING
- * при краевых условиях (поезд на изгибе, дистанция нестабильна).
- *
- */
+// WaitForClearanceState - буферный стоп в критической зоне.
 public final class WaitForClearanceState implements TrainControlState {
 
     private static final double CLEARANCE_THRESHOLD  = 12.0; // блоки до выхода
@@ -21,7 +12,7 @@ public final class WaitForClearanceState implements TrainControlState {
     private static final int    MIN_TICKS_IN_STATE    = 30;   // мин. нахождение
     private static final int    AUTO_TIMEOUT_TICKS    = 400;  // 20 сек принудительный выход
 
-    /** Rolling-history расстояний до препятствия. -1 = нет данных. */
+    // Rolling-history расстояний до препятствия. -1 = нет данных.
     private final double[] distHistory = new double[HISTORY_SIZE];
     private int    histIdx    = 0;
     private long   enteredTick = 0;
@@ -44,9 +35,7 @@ public final class WaitForClearanceState implements TrainControlState {
         histIdx = 0;
     }
 
-    /**
-     * При физическом перекрытии — не отпускаем управление даже игроку.
-     */
+    // При физическом перекрытии - не отпускаем управление даже игроку.
     @Override
     public boolean allowsPlayerOverride(TrainControlContext ctx) {
         var obs = ctx.obstacleProfile;
@@ -67,7 +56,7 @@ public final class WaitForClearanceState implements TrainControlState {
 
         var obs = ctx.obstacleProfile;
 
-        // Нет препятствия → выход (после минимального ожидания)
+        // Нет препятствия -> выход (после минимального ожидания)
         if ((obs == null || !obs.hasObstacle()) && timeInState >= MIN_TICKS_IN_STATE) {
             if (allHistoryClear()) return TrainStateId.CRUISING;
         }

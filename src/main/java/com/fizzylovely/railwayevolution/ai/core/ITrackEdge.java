@@ -4,33 +4,18 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 
-/**
- * ITrackEdge — абстракция ребра путевого графа.
- *
- */
+// ITrackEdge - абстракция ребра путевого графа.
 public interface ITrackEdge {
 
-    /** Длина ребра (блоки). */
+    // Длина ребра (блоки).
     double getLength();
 
-    /**
-     * Является ли ребро кривым (BezierConnection с ненулевым поворотом).
-     * Соответствует TrackEdge.isTurn().
-     */
+    // Является ли ребро кривым (BezierConnection с ненулевым поворотом).
     boolean isCurve();
 
-    /**
-     * Точки Bezier-кривой для swept-сканирования.
-     * При {@code isCurve()==false} возвращает только две конечные точки.
-     * Точки упорядочены от node1 к node2.
-     *
-     * @param numSamples количество точек (включая концы). Минимум 2.
-     */
+    // Точки Bezier-кривой для swept-сканирования.
     List<Vec3> sampleCurve(int numSamples);
 
-    /**
-     * Identity-ref на нативный объект TrackEdge.
-     * Используется только в адаптерном слое.
-     */
+    // Identity-ref на нативный объект TrackEdge.
     Object getNativeRef();
 }

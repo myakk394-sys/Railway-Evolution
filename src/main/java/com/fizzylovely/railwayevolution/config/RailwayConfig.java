@@ -2,26 +2,29 @@ package com.fizzylovely.railwayevolution.config;
 
 import net.neoforged.neoforge.common.ModConfigSpec;
 
-/**
- * Mod configuration — tunable parameters for the Train AI system.
- * Vanilla edition: only core collision avoidance + player safety.
- *
- * All values can be changed in config/create_railway-common.toml
- */
+// Mod configuration - tunable parameters for the Train AI system.
 public class RailwayConfig {
 
-// Runtime toggles (changed via /railway command, not persisted to TOML)
-    /** When false, all AI log messages (info/debug/warn) are suppressed. Default: OFF. */
+// Runtime toggles (changed via /railway command, persisted to TOML via
+    public static volatile boolean aiEnabled = true;
+    // When false, all AI log messages (info/debug/warn) are suppressed
     public static volatile boolean loggingEnabled = false;
-    /** When true, trains detect and brake for players on tracks. Default: ON. */
+    // When true, trains detect and brake for players on tracks. Default: ON.
     public static volatile boolean safeModeEnabled = true;
-    /**
-     * When true, attempts to remove Create's contraption size limits so you can
-     * build longer trains and place unlimited rails. Default: OFF.
-     */
+    // When true, Mixin fixes smooth out track-laying & boring trains on
+    public static volatile boolean smoothTrackLayerEnabled = true;
+    // When true, trains stop before hitting solid world blocks wider/taller
+    public static volatile boolean blockCollisionEnabled = true;
+    // When true, attempts to remove Create's contraption size limits so you
     public static volatile boolean infinityMode = false;
 
     public static final ModConfigSpec SPEC;
+
+// Persistent feature toggles
+    public static final ModConfigSpec.BooleanValue aiEnabledCfg;
+    public static final ModConfigSpec.BooleanValue safeModeEnabledCfg;
+    public static final ModConfigSpec.BooleanValue smoothTrackLayerEnabledCfg;
+    public static final ModConfigSpec.BooleanValue blockCollisionEnabledCfg;
 
 // Obstacle Detection
     public static final ModConfigSpec.DoubleValue obstacleDetectionRange;
@@ -54,6 +57,26 @@ public class RailwayConfig {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
 
         builder.comment("Create: Railway Evolution — Train AI Configuration (Vanilla Edition)");
+        builder.push("features");
+        {
+            aiEnabledCfg = builder
+                    .comment("Enable smart Train AI controller tick. Toggle via /railway ai <true|false>.")
+                    .define("ai_enabled", true);
+
+            safeModeEnabledCfg = builder
+                    .comment("Enable player safety braking. Toggle via /railway safe-mode <true|false>.")
+                    .define("safe_mode_enabled", true);
+
+            smoothTrackLayerEnabledCfg = builder
+                    .comment("Enable smooth track-laying & boring train Mixin fixes for Create 6.0.x. Toggle via /railway tracklayer <true|false>.")
+                    .define("smooth_track_layer_enabled", true);
+
+            blockCollisionEnabledCfg = builder
+                    .comment("Stop non-drilling trains before colliding with solid world blocks (clearance check). Toggle via /railway collision <true|false>.")
+                    .define("block_collision_enabled", true);
+        }
+        builder.pop();
+
         builder.push("obstacle_detection");
         {
             obstacleDetectionRange = builder
@@ -142,5 +165,46 @@ public class RailwayConfig {
         builder.pop();
 
         SPEC = builder.build();
+    }
+
+    // Copy loaded TOML values into fast volatile runtime fields.
+    public static void syncFromConfig() {
+        try {
+            aiEnabled = aiEnabledCfg.get();
+            safeModeEnabled = safeModeEnabledCfg.get();
+            smoothTrackLayerEnabled = smoothTrackLayerEnabledCfg.get();
+            blockCollisionEnabled = blockCollisionEnabledCfg.get();
+        } catch (IllegalStateException ignored) {
+            // Config not loaded yet - keep defaults
+        }
+    }
+
+    public static void setAiEnabled(boolean enabled) {
+        aiEnabled = enabled;
+        persistBoolean(aiEnabledCfg, enabled);
+    }
+
+    public static void setSafeModeEnabled(boolean enabled) {
+        safeModeEnabled = enabled;
+        persistBoolean(safeModeEnabledCfg, enabled);
+    }
+
+    public static void setSmoothTrackLayerEnabled(boolean enabled) {
+        smoothTrackLayerEnabled = enabled;
+        persistBoolean(smoothTrackLayerEnabledCfg, enabled);
+    }
+
+    public static void setBlockCollisionEnabled(boolean enabled) {
+        blockCollisionEnabled = enabled;
+        persistBoolean(blockCollisionEnabledCfg, enabled);
+    }
+
+    private static void persistBoolean(ModConfigSpec.BooleanValue value, boolean enabled) {
+        try {
+            value.set(enabled);
+            SPEC.save();
+        } catch (IllegalStateException ignored) {
+            // Config not loaded yet
+        }
     }
 }

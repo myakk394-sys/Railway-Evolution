@@ -4,17 +4,7 @@ import com.fizzylovely.railwayevolution.CreateRailwayMod;
 import com.fizzylovely.railwayevolution.ai.core.TrainControlContext;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * YieldingState — уступка дороги: поезд остановлен, ожидает очистки пути.
- *
- * Переходы
- *   → CRUISING           если путь очистился
- *   → FLOW_FOLLOWER      если появился подходящий попутный поезд
- *   → WAIT_FOR_CLEARANCE если препятствие в критической зоне
- *   → REVERSING          если тайм-аут (maxYieldTicks), есть место сзади
- *   → TRAFFIC_JAM        если зажаты
- *
- */
+// YieldingState - уступка дороги: поезд остановлен, ожидает очистки
 public final class YieldingState implements TrainControlState {
 
     private long yieldStartTick = 0;
@@ -47,7 +37,7 @@ public final class YieldingState implements TrainControlState {
 
         if (ctx.sandwiched) return TrainStateId.TRAFFIC_JAM;
 
-        // Лидер стал flow-кандидатом (напр. заехал на другой путь и едет попутно)
+        // Лидер стал flow-кандидатом (напр. заехал на другой путь и едет
         if (obs.isFlowCandidate) return TrainStateId.FLOW_FOLLOWER;
 
         // Критическая зона
@@ -60,7 +50,6 @@ public final class YieldingState implements TrainControlState {
         }
 
         // Тайм-аут: эскалируем в REVERSING если слишком долго ждём
-        // Priority-aware: при большой разнице приоритетов ждём дольше (меньше ненужных разворотов)
         long waitedTicks = ctx.currentTick - yieldStartTick;
         long effectiveMax = MAX_YIELD_TICKS;
 
@@ -69,7 +58,7 @@ public final class YieldingState implements TrainControlState {
         if (myP != null && obsP != null && myP.shouldYieldTo(obsP)) {
             int delta = obsP.value - myP.value;
             if (delta >= 2) {
-                // Большая разница → ждём в 1.5x дольше (уступаем более охотно)
+                // Большая разница -> ждём в 1.5x дольше (уступаем более охотно)
                 effectiveMax = (long)(MAX_YIELD_TICKS * 1.5);
             }
         }

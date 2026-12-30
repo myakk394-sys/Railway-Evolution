@@ -8,36 +8,18 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * AccidentZoneMemory — remembers where near-collisions (WAIT_FOR_CLEARANCE events) occurred.
- *
- * When a train enters the critical buffer zone (near-collision), it registers that
- * position as an "accident zone". Other trains approaching that area slow down
- * aggressively BEFORE getting close enough to cause their own cascade crash.
- *
- * This prevents the "accordion" effect
- *   Train A stops (crash zone registered).
- *   Train B sees zone at 25+ blocks and decelerates gradually → stops 15 blocks back.
- *   Train C sees Train B at 50 blocks, brakes → stops 15 blocks behind B.
- *   = Trains queue with safe gaps instead of piling up.
- *
- * Zones expire automatically after ZONE_TTL_TICKS (60 seconds).
- */
+// AccidentZoneMemory - remembers where near-collisions
 public class AccidentZoneMemory {
 
     private static AccidentZoneMemory instance;
 
-    /** How many ticks an accident zone stays active (default 60 seconds = 1200 ticks). */
+    // How many ticks an accident zone stays active (default 60 seconds =
     private static final long ZONE_TTL_TICKS = 1200L;
 
-    /**
-     * Radius (in blocks) within which a train position is considered "in the zone".
-     * If an approaching train detects an obstacle within this radius of a zone,
-     * it uses the extended braking profile.
-     */
+    // Radius (in blocks) within which a train position is considered "in
     public static final double ZONE_RADIUS = 20.0;
 
-    /** Minimum forced stop distance when approaching an accident zone (blocks). */
+    // Minimum forced stop distance when approaching an accident zone
     public static final double ZONE_STOP_DISTANCE = 15.0;
 
     private static final class Zone {
@@ -56,7 +38,7 @@ public class AccidentZoneMemory {
         }
     }
 
-    /** UUID → Zone for currently active accident zones. */
+    // UUID -> Zone for currently active accident zones.
     private final Map<UUID, Zone> zones = new ConcurrentHashMap<>();
 
     private AccidentZoneMemory() {}
@@ -70,14 +52,7 @@ public class AccidentZoneMemory {
         instance = new AccidentZoneMemory();
     }
 
-    /**
-     * Register an accident zone at the given position.
-     * Called when a train enters WAIT_FOR_CLEARANCE (critical collision zone).
-     *
-     * @param trainId    UUID of the train that triggered the near-collision
-     * @param pos        World position of the near-collision
-     * @param currentTick Current server tick
-     */
+    // Register an accident zone at the given position.
     public void register(UUID trainId, BlockPos pos, long currentTick) {
         Zone existing = zones.get(trainId);
         if (existing != null) {
@@ -91,9 +66,7 @@ public class AccidentZoneMemory {
                 ZONE_TTL_TICKS / 20);
     }
 
-    /**
-     * Clear the accident zone registered by this train (it has moved away / resolved).
-     */
+    // Clear the accident zone registered by this train (it has moved away /
     public void clear(UUID trainId) {
         if (zones.remove(trainId) != null) {
             CreateRailwayMod.LOGGER.debug("[AccidentZone] Zone cleared for train {}",
@@ -101,15 +74,7 @@ public class AccidentZoneMemory {
         }
     }
 
-    /**
-     * Check if the given position is near any active accident zone (excluding the
-     * zone registered by ignoredTrainId — usually the calling train itself).
-     *
-     * @param pos           Position to check
-     * @param ignoredTrainId Train whose own zone to ignore (can be null)
-     * @param currentTick   Current server tick
-     * @return Distance to the nearest active zone, or -1 if none found
-     */
+    // Check if the given position is near any active accident zone
     public double distanceToNearestZone(BlockPos pos, UUID ignoredTrainId, long currentTick) {
         double closestSq = -1;
         for (Zone zone : zones.values()) {
@@ -127,9 +92,7 @@ public class AccidentZoneMemory {
         return closestSq < 0 ? -1 : Math.sqrt(closestSq);
     }
 
-    /**
-     * Purge expired zones. Call periodically from server tick.
-     */
+    // Purge expired zones. Call periodically from server tick.
     public void cleanupExpired(long currentTick) {
         Iterator<Map.Entry<UUID, Zone>> it = zones.entrySet().iterator();
         while (it.hasNext()) {

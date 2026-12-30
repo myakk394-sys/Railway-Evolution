@@ -5,17 +5,7 @@ import com.fizzylovely.railwayevolution.ai.core.ObstacleProfile;
 import com.fizzylovely.railwayevolution.ai.core.TrainControlContext;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * AnalyzingObstacleState — анализ препятствия с кинематическим торможением.
- *
- * Переходы
- *   → CRUISING           если препятствие исчезло
- *   → FLOW_FOLLOWER      если препятствие стало flow-кандидатом
- *   → YIELDING           если скорость ≈ 0 (заторможены до нуля)
- *   → WAIT_FOR_CLEARANCE если дистанция критическая
- *   → TRAFFIC_JAM        если зажаты
- *
- */
+// AnalyzingObstacleState - анализ препятствия с кинематическим
 public final class AnalyzingObstacleState implements TrainControlState {
 
     private static final double STOPPED_SPEED_THRESHOLD = 0.03;
@@ -46,27 +36,22 @@ public final class AnalyzingObstacleState implements TrainControlState {
         if (obs.riskScore >= 0.85) return TrainStateId.WAIT_FOR_CLEARANCE;
 
         // ---- Priority-aware yield decision ----
-        // Определяем: должен ли наш поезд уступить препятствию?
-        // Правило: уступает тот, чей приоритет НИЖЕ.
-        // При равном приоритете — уступает по умолчанию (дистанция решается на уровне junction).
         com.fizzylovely.railwayevolution.ai.priority.TrainPriorityLevel myPriority  = ctx.selfPriority;
         com.fizzylovely.railwayevolution.ai.priority.TrainPriorityLevel obsPriority = obs.obstaclePriority;
 
         boolean shouldYield = myPriority.shouldYieldTo(obsPriority);
 
-        // Кинематическое торможение (всегда — безопасность первична)
+        // Кинематическое торможение (всегда - безопасность первична)
         double targetSpeed = computeTargetSpeed(ctx, obs);
         applySpeedControl(ctx, targetSpeed);
 
         // Остановились
         if (Math.abs(ctx.speed) < STOPPED_SPEED_THRESHOLD && targetSpeed < STOPPED_SPEED_THRESHOLD) {
             if (shouldYield) {
-                // Мы должны уступить — переходим в YIELDING (полное ожидание)
+                // Мы должны уступить - переходим в YIELDING (полное ожидание)
                 return TrainStateId.YIELDING;
             } else {
                 // Мы имеем равный или более высокий приоритет.
-                // Переходим в WFC — удерживаем позицию, ожидаем пока препятствие уберётся.
-                // WFC не эскалирует в REVERSING из-за junction — только из-за safety timeout.
                 return TrainStateId.WAIT_FOR_CLEARANCE;
             }
         }
@@ -74,10 +59,7 @@ public final class AnalyzingObstacleState implements TrainControlState {
         return null;
     }
 
-    /**
-     * Вычислить целевую скорость на основе ObstacleProfile.
-     * Плавная кривая: v = maxSpeed × (1 - risk^0.7) ограниченная кинематикой.
-     */
+    // Вычислить целевую скорость на основе ObstacleProfile.
     private double computeTargetSpeed(TrainControlContext ctx, ObstacleProfile obs) {
         // 1. Риск-зависимая скорость
         double riskFactor  = Math.pow(1.0 - obs.riskScore, 0.7);

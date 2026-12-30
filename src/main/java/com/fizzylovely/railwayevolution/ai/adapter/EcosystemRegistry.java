@@ -9,46 +9,22 @@ import org.jetbrains.annotations.Nullable;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * EcosystemRegistry — реестр ВСЕХ участников железнодорожного трафика.
- *
- * Объединяет в единый список
- *   - AI-поезда (Create1211TrainHandle)
- *   - Поезда под управлением игроков (PlayerTrainHandle)
- *
- * PerceptionEngine запрашивает allHandles() для скана — получает полный
- * список без различия между AI и игроком. Экосистема едина.
- *
- * Обновление
- *   - AI-хэндлы обновляются при scanForTrains() из TrainAIManager.
- *   - Player-хэндлы создаются/удаляются при detectPlayerControlled().
- *
- * Потокобезопасность: только серверный поток (NeoForge tick).
- *
- */
+// EcosystemRegistry - реестр ВСЕХ участников железнодорожного трафика.
 public final class EcosystemRegistry {
 
     private static EcosystemRegistry instance;
 
-    /** UUID поезда → хэндл AI (Create1211TrainHandle). */
+    // UUID поезда -> хэндл AI (Create1211TrainHandle).
     private final Map<UUID, Create1211TrainHandle> aiHandles = new LinkedHashMap<>();
 
-    /**
-     * UUID поезда → хэндл игрока (PlayerTrainHandle).
-     * Ключ = тот же UUID что и в aiHandles.
-     * Если поезд управляется игроком, ОБА хэндла существуют одновременно.
-     */
+    // UUID поезда -> хэндл игрока (PlayerTrainHandle).
     private final Map<UUID, PlayerTrainHandle> playerHandles = new ConcurrentHashMap<>();
 
-    /**
-     * Снимок полного списка участников для текущего тика.
-     * Пересобирается один раз в начале тика (refreshSnapshot).
-     * PerceptionEngine итерирует этот список.
-     */
+    // Снимок полного списка участников для текущего тика.
     private final List<ITrainHandle> snapshot = new ArrayList<>();
     private boolean snapshotDirty = true;
 
-    /** Reused across scanPlayerControls() calls — avoids allocating new HashSet every 20 ticks. */
+    // Reused across scanPlayerControls() calls - avoids allocating new
     private final Set<UUID> stillControlledBuf = new HashSet<>();
 
 
@@ -67,10 +43,7 @@ public final class EcosystemRegistry {
 
     // AI-хэндлы
 
-    /**
-     * Зарегистрировать или обновить AI-хэндл для поезда.
-     * Вызывается из TrainAIManager.scanForTrains().
-     */
+    // Зарегистрировать или обновить AI-хэндл для поезда.
     public Create1211TrainHandle getOrCreateAiHandle(UUID trainId, Object createTrainRef) {
         Create1211TrainHandle handle = aiHandles.get(trainId);
         if (handle == null) {
@@ -84,9 +57,7 @@ public final class EcosystemRegistry {
         return handle;
     }
 
-    /**
-     * Удалить хэндл поезда (поезд удалён из мира).
-     */
+    // Удалить хэндл поезда (поезд удалён из мира).
     public void removeTrainHandle(UUID trainId) {
         boolean changed = aiHandles.remove(trainId) != null;
         changed |= playerHandles.remove(trainId) != null;
@@ -105,13 +76,7 @@ public final class EcosystemRegistry {
 
     // Player-хэндлы
 
-    /**
-     * Обновить статус управления игроком для поезда.
-     *
-     * @param trainId        UUID поезда
-     * @param playerUUID     UUID игрока (null = никто не управляет)
-     * @param player         ServerPlayer для оповещений
-     */
+    // Обновить статус управления игроком для поезда.
     public void updatePlayerControl(UUID trainId, @Nullable UUID playerUUID,
                                     @Nullable ServerPlayer player) {
         if (playerUUID == null) {
@@ -149,18 +114,9 @@ public final class EcosystemRegistry {
     }
 
 
-    // Snapshot — единый список для PerceptionEngine
+    // Snapshot - единый список для PerceptionEngine
 
-    /**
-     * Обновить снимок (если нужно) и вернуть текущий список участников.
-     *
-     * Возвращает
-     *   - PlayerTrainHandle для поездов под управлением игрока (приоритет).
-     *   - Create1211TrainHandle для остальных.
-     *
-     * PerceptionEngine видит поезд игрока как «обычного» участника с
-     * leaderIsPlayer=true — никаких специальных путей кода.
-     */
+    // Обновить снимок (если нужно) и вернуть текущий список участников.
     public List<ITrainHandle> allHandles() {
         if (snapshotDirty) refreshSnapshot();
         return snapshot;
@@ -170,16 +126,14 @@ public final class EcosystemRegistry {
         snapshot.clear();
         for (Map.Entry<UUID, Create1211TrainHandle> e : aiHandles.entrySet()) {
             UUID trainId = e.getKey();
-            // Если поезд управляется игроком — добавляем PlayerTrainHandle
+            // Если поезд управляется игроком - добавляем PlayerTrainHandle
             PlayerTrainHandle ph = playerHandles.get(trainId);
             snapshot.add(ph != null ? ph : e.getValue());
         }
         snapshotDirty = false;
     }
 
-    /**
-     * Пометить snapshot устаревшим (вызывается при изменении состава поездов).
-     */
+    // Пометить snapshot устаревшим (вызывается при изменении состава
     public void invalidateSnapshot() {
         snapshotDirty = true;
     }
@@ -187,16 +141,12 @@ public final class EcosystemRegistry {
 
     // Tick-обновление
 
-    /**
-     * Обновить все AI-хэндлы (лёгкие данные каждый тик).
-     * Тяжёлые данные обновляются только при изменении скорости.
-     */
+    // Обновить все AI-хэндлы (лёгкие данные каждый тик).
     public void tickRefreshAll(long currentTick) {
         for (Create1211TrainHandle handle : aiHandles.values()) {
             handle.refreshFast();
             updatePlayerControl(handle.getId(), handle.getControllingPlayerUUID(), null);
             // Moving trains refresh positions every tick (no lag).
-            // Stationary trains (speed ≤ 0.01) don't drift → every 10 ticks is safe.
             double speed = Math.abs(handle.getSpeed());
             if (speed > 0.01 || currentTick % 10 == 0) {
                 handle.refreshFull(currentTick);
@@ -204,11 +154,7 @@ public final class EcosystemRegistry {
         }
     }
 
-    /**
-     * Сканировать игроков в поездах и обновить playerHandles.
-     * Retained as a recovery scan for edge cases where Create's manual flag was
-     * updated before carriage passengers became available.
-     */
+    // Сканировать игроков в поездах и обновить playerHandles.
     public void scanPlayerControls(ServerLevel level) {
         stillControlledBuf.clear();
 
@@ -218,7 +164,7 @@ public final class EcosystemRegistry {
 
             UUID playerUUID = aiHandle.getControllingPlayerUUID();
             if (playerUUID == null) {
-                // AI-контроль — убираем player handle если был
+                // AI-контроль - убираем player handle если был
                 if (playerHandles.containsKey(trainId)) {
                     updatePlayerControl(trainId, null, null);
                 }

@@ -2,12 +2,8 @@ package com.fizzylovely.railwayevolution.rnsa.dispatcher;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
-/**
- * SpacetimeLedger — центральный 4D-журнал пространственно-временных бронирований.
- * Гарантирует отсутствие дедлоков и взаимных блокировок на стрелках и перегонах.
- */
+// SpacetimeLedger - центральный 4D-журнал пространственно-временных
 public class SpacetimeLedger {
 
     private static final SpacetimeLedger INSTANCE = new SpacetimeLedger();
@@ -25,54 +21,67 @@ public class SpacetimeLedger {
         ADAPT_SPEED           // Слот занят, но адаптация скорости позволит проехать без остановки
     }
 
-    /**
-     * Запрос бронирования временного интервала на ресурсе (стрелка или ребро).
-     */
+    // Запрос бронирования временного интервала на ресурсе (стрелка или
     public ReservationResult requestSlot(long resourceId, UUID trainId, byte priority,
                                          long startTick, long endTick,
                                          double fromArc, double toArc) {
-        List<SpacetimeSlot> slots = reservations.computeIfAbsent(resourceId, k -> new CopyOnWriteArrayList<>());
+        List<SpacetimeSlot> slots = reservations.computeIfAbsent(resourceId, k -> new ArrayList<>(4));
+        long expireBefore = startTick - 40;
 
-        // Очистка устаревших слотов ресурса (старше 40 тиков назад)
-        slots.removeIf(slot -> slot.endTick() < startTick - 40);
-
-        for (SpacetimeSlot existing : slots) {
-            if (existing.trainId().equals(trainId)) continue;
-
-            if (existing.overlaps(startTick, endTick, fromArc, toArc)) {
-                // Если у другого состава приоритет выше
-                if (existing.priority() > priority) {
-                    return ReservationResult.WAIT_BEFORE_RESOURCE;
+        synchronized (slots) {
+            // Single pass: remove expired slots and check conflicts before mutating
+            for (int i = slots.size() - 1; i >= 0; i--) {
+                SpacetimeSlot existing = slots.get(i);
+                if (existing.endTick() < expireBefore) {
+                    slots.remove(i);
+                    continue;
                 }
-                // Если равны, но другой поезд забронировал окно раньше
-                if (existing.priority() == priority && existing.startTick() < startTick) {
-                    return ReservationResult.ADAPT_SPEED;
+                if (existing.trainId().equals(trainId)) continue;
+
+                if (existing.overlaps(startTick, endTick, fromArc, toArc)) {
+                    if (existing.priority() > priority) {
+                        return ReservationResult.WAIT_BEFORE_RESOURCE;
+                    }
+                    if (existing.priority() == priority && existing.startTick() < startTick) {
+                        return ReservationResult.ADAPT_SPEED;
+                    }
                 }
             }
+
+            // Single pass: remove previous slot of this train and evict
+            for (int i = slots.size() - 1; i >= 0; i--) {
+                SpacetimeSlot slot = slots.get(i);
+                if (slot.trainId().equals(trainId)
+                        || (slot.priority() < priority && slot.overlaps(startTick, endTick, fromArc, toArc))) {
+                    slots.remove(i);
+                }
+            }
+
+            slots.add(new SpacetimeSlot(resourceId, trainId, priority, startTick, endTick, fromArc, toArc));
         }
-
-        // Конфликтов нет (или они уступают нам по приоритету) — бронируем временное окно
-        // 1. Очищаем старую бронь этого же поезда на этом ресурсе
-        slots.removeIf(slot -> slot.trainId().equals(trainId));
-        // 2. Вытесняем составы с меньшим приоритетом, если их интервал перекрывается с нашим
-        slots.removeIf(slot -> !slot.trainId().equals(trainId) && slot.priority() < priority && slot.overlaps(startTick, endTick, fromArc, toArc));
-
-        slots.add(new SpacetimeSlot(resourceId, trainId, priority, startTick, endTick, fromArc, toArc));
         return ReservationResult.GRANTED;
     }
 
-    /**
-     * Снять все бронирования поезда (например, при завершении маршрута или удалении).
-     */
+    // Снять все бронирования поезда (например, при завершении маршрута или
     public void releaseAll(UUID trainId) {
-        for (List<SpacetimeSlot> list : reservations.values()) {
-            list.removeIf(slot -> slot.trainId().equals(trainId));
+        Iterator<Map.Entry<Long, List<SpacetimeSlot>>> it = reservations.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Long, List<SpacetimeSlot>> entry = it.next();
+            List<SpacetimeSlot> list = entry.getValue();
+            synchronized (list) {
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    if (list.get(i).trainId().equals(trainId)) {
+                        list.remove(i);
+                    }
+                }
+                if (list.isEmpty()) {
+                    it.remove();
+                }
+            }
         }
     }
 
-    /**
-     * Сброс всех броней (перезапуск сервера).
-     */
+    // Сброс всех броней (перезапуск сервера).
     public void clear() {
         reservations.clear();
     }

@@ -20,18 +20,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * /railway — main command tree for Railway Evolution mod.
- *
- * Usage
- *   /railway                          — show all tracked trains + toggle states
- *   /railway reload                   — force re-scan for trains
- *   /railway log true|false           — toggle AI console logging on/off
- *   /railway safe-mode true|false     — toggle player safety system on/off
- *   /railway infinity true|false      — toggle unlimited rails/trains mode
- *
- * Aliases: /railwayai (backwards compatibility)
- */
+// /railway - main command tree for Railway Evolution mod.
 @SuppressWarnings({"unused", "null"})
 public class RailwayAICommand {
 
@@ -45,6 +34,11 @@ public class RailwayAICommand {
                 .then(Commands.literal("release")
                     .requires(src -> src.hasPermission(2))
                     .executes(ctx -> releaseAll(ctx.getSource())))
+                .then(Commands.literal("ai")
+                    .requires(src -> src.hasPermission(2))
+                    .then(Commands.argument("enabled", BoolArgumentType.bool())
+                        .executes(ctx -> toggleAI(ctx.getSource(),
+                                BoolArgumentType.getBool(ctx, "enabled")))))
                 .then(Commands.literal("log")
                     .requires(src -> src.hasPermission(2))
                     .then(Commands.argument("enabled", BoolArgumentType.bool())
@@ -55,6 +49,22 @@ public class RailwayAICommand {
                     .then(Commands.argument("enabled", BoolArgumentType.bool())
                         .executes(ctx -> toggleSafeMode(ctx.getSource(),
                                 BoolArgumentType.getBool(ctx, "enabled")))))
+                .then(Commands.literal("tracklayer")
+                    .requires(src -> src.hasPermission(2))
+                    .then(Commands.argument("enabled", BoolArgumentType.bool())
+                        .executes(ctx -> toggleTrackLayer(ctx.getSource(),
+                                BoolArgumentType.getBool(ctx, "enabled")))))
+                .then(Commands.literal("collision")
+                    .requires(src -> src.hasPermission(2))
+                    .then(Commands.argument("enabled", BoolArgumentType.bool())
+                        .executes(ctx -> toggleCollision(ctx.getSource(),
+                                BoolArgumentType.getBool(ctx, "enabled")))))
+                .then(Commands.literal("unstuck")
+                    .requires(src -> src.hasPermission(2))
+                    .executes(ctx -> unstuckNearest(ctx.getSource()))
+                    .then(Commands.argument("trainId", StringArgumentType.word())
+                        .executes(ctx -> unstuckById(ctx.getSource(),
+                                StringArgumentType.getString(ctx, "trainId")))))
                 .then(Commands.literal("infinity")
                     .requires(src -> src.hasPermission(2))
                     .then(Commands.argument("enabled", BoolArgumentType.bool())
@@ -104,6 +114,11 @@ public class RailwayAICommand {
                 .then(Commands.literal("release")
                     .requires(src -> src.hasPermission(2))
                     .executes(ctx -> releaseAll(ctx.getSource())))
+                .then(Commands.literal("ai")
+                    .requires(src -> src.hasPermission(2))
+                    .then(Commands.argument("enabled", BoolArgumentType.bool())
+                        .executes(ctx -> toggleAI(ctx.getSource(),
+                                BoolArgumentType.getBool(ctx, "enabled")))))
                 .then(Commands.literal("log")
                     .requires(src -> src.hasPermission(2))
                     .then(Commands.argument("enabled", BoolArgumentType.bool())
@@ -114,6 +129,22 @@ public class RailwayAICommand {
                     .then(Commands.argument("enabled", BoolArgumentType.bool())
                         .executes(ctx -> toggleSafeMode(ctx.getSource(),
                                 BoolArgumentType.getBool(ctx, "enabled")))))
+                .then(Commands.literal("tracklayer")
+                    .requires(src -> src.hasPermission(2))
+                    .then(Commands.argument("enabled", BoolArgumentType.bool())
+                        .executes(ctx -> toggleTrackLayer(ctx.getSource(),
+                                BoolArgumentType.getBool(ctx, "enabled")))))
+                .then(Commands.literal("collision")
+                    .requires(src -> src.hasPermission(2))
+                    .then(Commands.argument("enabled", BoolArgumentType.bool())
+                        .executes(ctx -> toggleCollision(ctx.getSource(),
+                                BoolArgumentType.getBool(ctx, "enabled")))))
+                .then(Commands.literal("unstuck")
+                    .requires(src -> src.hasPermission(2))
+                    .executes(ctx -> unstuckNearest(ctx.getSource()))
+                    .then(Commands.argument("trainId", StringArgumentType.word())
+                        .executes(ctx -> unstuckById(ctx.getSource(),
+                                StringArgumentType.getString(ctx, "trainId")))))
                 .then(Commands.literal("infinity")
                     .requires(src -> src.hasPermission(2))
                     .then(Commands.argument("enabled", BoolArgumentType.bool())
@@ -164,16 +195,117 @@ public class RailwayAICommand {
         return 1;
     }
 
-// /railway safe-mode true|false
-    private static int toggleSafeMode(CommandSourceStack source, boolean enabled) {
-        RailwayConfig.safeModeEnabled = enabled;
+// /railway ai true|false
+    private static int toggleAI(CommandSourceStack source, boolean enabled) {
+        RailwayConfig.setAiEnabled(enabled);
         if (enabled) {
             source.sendSuccess(() -> Component.literal(
-                    "§a[Railway AI] §fSafe-mode §aENABLED §7— trains will brake for players"), true);
+                    "§a[Railway AI] §fSmart Train AI §aENABLED §7(saved)"), true);
         } else {
             source.sendSuccess(() -> Component.literal(
-                    "§a[Railway AI] §fSafe-mode §cDISABLED §7— trains will NOT brake for players"), true);
+                    "§a[Railway AI] §fSmart Train AI §cDISABLED §7— vanilla Create train behavior active (saved)"), true);
         }
+        return 1;
+    }
+
+// /railway safe-mode true|false
+    private static int toggleSafeMode(CommandSourceStack source, boolean enabled) {
+        RailwayConfig.setSafeModeEnabled(enabled);
+        if (enabled) {
+            source.sendSuccess(() -> Component.literal(
+                    "§a[Railway AI] §fSafe-mode §aENABLED §7— trains will brake for players (saved)"), true);
+        } else {
+            source.sendSuccess(() -> Component.literal(
+                    "§a[Railway AI] §fSafe-mode §cDISABLED §7— trains will NOT brake for players (saved)"), true);
+        }
+        return 1;
+    }
+
+// /railway tracklayer true|false
+    private static int toggleTrackLayer(CommandSourceStack source, boolean enabled) {
+        RailwayConfig.setSmoothTrackLayerEnabled(enabled);
+        if (enabled) {
+            source.sendSuccess(() -> Component.literal(
+                    "§a[Railway AI] §fSmooth Track-Layer Mixins §aENABLED §7(saved)"), true);
+        } else {
+            source.sendSuccess(() -> Component.literal(
+                    "§a[Railway AI] §fSmooth Track-Layer Mixins §cDISABLED §7— vanilla Create track-layer behavior (saved)"), true);
+        }
+        return 1;
+    }
+
+// /railway collision true|false
+    private static int toggleCollision(CommandSourceStack source, boolean enabled) {
+        RailwayConfig.setBlockCollisionEnabled(enabled);
+        if (enabled) {
+            source.sendSuccess(() -> Component.literal(
+                    "§a[Railway AI] §fBlock Clearance Collision §aENABLED §7(saved)"), true);
+        } else {
+            source.sendSuccess(() -> Component.literal(
+                    "§a[Railway AI] §fBlock Clearance Collision §cDISABLED §7(saved)"), true);
+        }
+        return 1;
+    }
+
+// /railway unstuck
+    private static int unstuckNearest(CommandSourceStack source) {
+        TrainAIManager manager = TrainAIManager.getInstance();
+        if (manager == null) {
+            source.sendFailure(Component.literal("§c[Railway AI] Manager not initialized"));
+            return 0;
+        }
+        net.minecraft.world.phys.Vec3 origin = source.getPosition();
+        TrainAIController nearest = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (TrainAIController ctrl : manager.getAllControllers()) {
+            BlockPos pos = ctrl.getCurrentPosition();
+            if (pos == null) continue;
+            double dx = pos.getX() + 0.5 - origin.x;
+            double dy = pos.getY() + 0.5 - origin.y;
+            double dz = pos.getZ() + 0.5 - origin.z;
+            double dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                nearest = ctrl;
+            }
+        }
+        if (nearest == null) {
+            source.sendFailure(Component.literal("§c[Railway AI] No tracked trains with known position found"));
+            return 0;
+        }
+        long tick = source.getServer().overworld().getGameTime();
+        nearest.unstuckTrain(tick);
+        final String id = nearest.getTrainId().toString().substring(0, 8);
+        final int dist = (int) Math.round(Math.sqrt(bestDistSq));
+        source.sendSuccess(() -> Component.literal(
+                "§a[Railway AI] §fUnstuck nearest train §e" + id + " §7(" + dist + "m away)"), true);
+        return 1;
+    }
+
+// /railway unstuck <shortId>
+    private static int unstuckById(CommandSourceStack source, String query) {
+        TrainAIManager manager = TrainAIManager.getInstance();
+        if (manager == null) {
+            source.sendFailure(Component.literal("§c[Railway AI] Manager not initialized"));
+            return 0;
+        }
+        String q = query.toLowerCase();
+        TrainAIController match = null;
+        for (TrainAIController ctrl : manager.getAllControllers()) {
+            if (ctrl.getTrainId().toString().toLowerCase().startsWith(q)) {
+                match = ctrl;
+                break;
+            }
+        }
+        if (match == null) {
+            source.sendFailure(Component.literal("§c[Railway AI] Train not found matching: " + query));
+            return 0;
+        }
+        long tick = source.getServer().overworld().getGameTime();
+        match.unstuckTrain(tick);
+        final String id = match.getTrainId().toString().substring(0, 8);
+        source.sendSuccess(() -> Component.literal(
+                "§a[Railway AI] §fUnstuck train §e" + id + " §7— throttle restored, blocked cleared, navigation woken"), true);
         return 1;
     }
 
@@ -192,19 +324,7 @@ public class RailwayAICommand {
         return 1;
     }
 
-    /**
-     * Apply infinity mode — direct access to Create 6.0.9 config
-     *   AllConfigs.server() → CServer
-     *     .trains (CTrains)
-     *       .maxTrackPlacementLength (ConfigInt, default 32, max 128)
-     *       .maxAssemblyLength       (ConfigInt, default 128, max 512)
-     *       .maxBogeyCount           (ConfigInt, default 20, max 200)
-     *     .kinetics (CKinetics)
-     *       — contraption size limits
-     *
-     * ConfigInt (catnip) wraps ModConfigSpec.IntValue internally.
-     * Must modify IntValue's max range BEFORE calling set() to bypass validation.
-     */
+    // Apply infinity mode - direct access to Create 6.0.9 config
     @SuppressWarnings("unchecked")
     private static int applyInfinityMode(boolean enabled) {
         int count = 0;
@@ -233,7 +353,7 @@ public class RailwayAICommand {
                 return 0;
             }
 
-            // CServer.trains → CTrains
+            // CServer.trains -> CTrains
             java.lang.reflect.Field trainsF = findFieldInHierarchy(cServer.getClass(), "trains");
             if (trainsF != null) {
                 trainsF.setAccessible(true);
@@ -251,7 +371,7 @@ public class RailwayAICommand {
                         "[Railway AI] infinity: CServer has no 'trains' field!");
             }
 
-            // CServer.kinetics → CKinetics
+            // CServer.kinetics -> CKinetics
             java.lang.reflect.Field kinF = findFieldInHierarchy(cServer.getClass(), "kinetics");
             if (kinF != null) {
                 kinF.setAccessible(true);
@@ -271,11 +391,7 @@ public class RailwayAICommand {
         return count;
     }
 
-    /**
-     * Patch a single ConfigInt field inside a Create config section.
-     * ConfigInt (catnip CValue) wraps ModConfigSpec.IntValue.
-     * Steps: find inner IntValue → widen its min/max → call set().
-     */
+    // Patch a single ConfigInt field inside a Create config section.
     private static int patchConfigInt(Object section, String fieldName, int target) {
         try {
             java.lang.reflect.Field f = findFieldInHierarchy(section.getClass(), fieldName);
@@ -313,7 +429,7 @@ public class RailwayAICommand {
                     Object candidate = inner.get(configInt);
                     if (candidate == null) continue;
                     String cName = candidate.getClass().getName();
-                    // Match ModConfigSpec.IntValue, ForgeConfigSpec.IntValue, or any ConfigValue
+                    // Match ModConfigSpec.IntValue, ForgeConfigSpec.IntValue, or any
                     if (cName.contains("IntValue") || cName.contains("ConfigValue")
                             || cName.contains("ModConfigSpec") || cName.contains("ForgeConfigSpec")) {
                         innerValue = candidate;
@@ -393,7 +509,7 @@ public class RailwayAICommand {
         }
     }
 
-    /** Walk superclasses to find a declared field. */
+    // Walk superclasses to find a declared field.
     private static java.lang.reflect.Field findFieldInHierarchy(Class<?> cls, String name) {
         while (cls != null && cls != Object.class) {
             try { return cls.getDeclaredField(name); } catch (NoSuchFieldException ignored) {}
@@ -507,10 +623,7 @@ public class RailwayAICommand {
 
 // ---- Priority commands ----
 
-    /**
-     * /railway priority list
-     * Показывает все поезда с их эффективным и статическим приоритетом.
-     */
+    // /railway priority list
     private static int listPriorities(CommandSourceStack source) {
         TrainAIManager manager = TrainAIManager.getInstance();
         if (manager == null) {
@@ -564,10 +677,7 @@ public class RailwayAICommand {
         return 1;
     }
 
-    /**
-     * /railway priority set <trainName> <0-5>
-     * Устанавливает уровень приоритета поезда по имени (частичное совпадение).
-     */
+    // /railway priority set <trainName> <0-5>
     private static int setPriority(CommandSourceStack source, String trainName, int level) {
         TrainAIManager manager = TrainAIManager.getInstance();
         if (manager == null) {
@@ -596,10 +706,7 @@ public class RailwayAICommand {
         return 1;
     }
 
-    /**
-     * /railway priority reset <trainName>
-     * Сбрасывает приоритет поезда к NORMAL(0).
-     */
+    // /railway priority reset <trainName>
     private static int resetPriority(CommandSourceStack source, String trainName) {
         TrainAIManager manager = TrainAIManager.getInstance();
         if (manager == null) {
@@ -625,10 +732,7 @@ public class RailwayAICommand {
         return 1;
     }
 
-    /**
-     * Найти TrainAIController по имени или частичному UUID.
-     * Сначала ищет по отображаемому имени поезда, затем по UUID.
-     */
+    // Найти TrainAIController по имени или частичному UUID.
     private static TrainAIController findTrainByName(TrainAIManager manager, String nameOrId) {
         String lower = nameOrId.toLowerCase();
 

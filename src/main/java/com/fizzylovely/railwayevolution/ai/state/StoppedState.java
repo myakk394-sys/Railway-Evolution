@@ -4,7 +4,7 @@ import com.fizzylovely.railwayevolution.CreateRailwayMod;
 import com.fizzylovely.railwayevolution.ai.core.TrainControlContext;
 import org.jetbrains.annotations.Nullable;
 
-/** Safe idle state used when Create has no active destination. */
+// Safe idle state used when Create has no active destination.
 public final class StoppedState implements TrainControlState {
 
     @Override

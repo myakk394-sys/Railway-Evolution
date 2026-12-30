@@ -2,30 +2,25 @@ package com.fizzylovely.railwayevolution.ai.core;
 
 import java.util.UUID;
 
-/**
- * Проверка и ограничение скорости поезда по условиям безопасности.
- */
+// Проверка и ограничение скорости поезда по условиям безопасности.
 public final class SafetyManager {
 
     public enum Verdict {
-        /** Команда разрешена. */
+        // Команда разрешена.
         ALLOW,
-        /** Блокируем: неминуемое столкновение (overlap). Блокирует даже игрока. */
+        // Блокируем: неминуемое столкновение (overlap). Блокирует даже игрока.
         VETO_COLLISION,
-        /** Блокируем: сход с рельс. Блокирует даже игрока. */
+        // Блокируем: сход с рельс. Блокирует даже игрока.
         VETO_DERAIL,
-        /** Разрешаем, но с ограничением максимальной скорости. */
+        // Разрешаем, но с ограничением максимальной скорости.
         CLAMP_SPEED,
-        /**
-         * Экстренное торможение лидера потока (игрок резко тормознул).
-         * Наш поезд должен немедленно снизить скорость до {@code maxAllowedSpeed}.
-         */
+        // Экстренное торможение лидера потока (игрок резко тормознул).
         EMERGENCY_FOLLOW_BRAKE
     }
 
     public static final class SafetyResult {
         public Verdict verdict;
-        /** Максимально допустимая скорость. Double.MAX_VALUE = без ограничений. */
+        // Максимально допустимая скорость. Double.MAX_VALUE = без ограничений.
         public double maxAllowedSpeed;
 
         public SafetyResult(Verdict verdict, double maxAllowedSpeed) {
@@ -33,7 +28,7 @@ public final class SafetyManager {
             this.maxAllowedSpeed = maxAllowedSpeed;
         }
 
-        /** установить поля на месте (для переиспользуемого экземпляра). */
+        // установить поля на месте (для переиспользуемого экземпляра).
         public SafetyResult set(Verdict v, double maxSpeed) {
             this.verdict = v;
             this.maxAllowedSpeed = maxSpeed;
@@ -47,46 +42,33 @@ public final class SafetyManager {
             return verdict == Verdict.VETO_COLLISION || verdict == Verdict.VETO_DERAIL;
         }
 
-        /** Удобный accessor для switch-выражений в tickEcosystemV2. */
+        // Удобный accessor для switch-выражений в tickEcosystemV2.
         public Verdict verdict() { return verdict; }
     }
 
 // Параметры
 
-    /** Блоки — зона перекрытия (требует немедленной блокировки). */
+    // Блоки - зона перекрытия (требует немедленной блокировки).
     private static final double OVERLAP_VETO_THRESHOLD = 2.0;
 
-    /** Блоки — критическая зона (ограничиваем скорость). */
+    // Блоки - критическая зона (ограничиваем скорость).
     private static final double CRITICAL_CLAMP_THRESHOLD = 8.0;
 
-    /**
-     * При экстренном торможении лидера: если его скорость упала более
-     * чем на LEADER_DECEL_THRESHOLD б/тик за тик — наш ответ немедленный.
-     */
+    // При экстренном торможении лидера: если его скорость упала более
     private static final double LEADER_DECEL_THRESHOLD = 0.05;
 
-    /**
-     * Доля скорости лидера: наш максимум при EMERGENCY_FOLLOW_BRAKE.
-     * 0.7 = снижаем до 70% от текущей скорости лидера.
-     */
+    // Доля скорости лидера: наш максимум при EMERGENCY_FOLLOW_BRAKE.
     private static final double EMERGENCY_FOLLOW_SPEED_FACTOR = 0.7;
 
     // Tracked для детектирования резкого торможения лидера
     private double prevLeaderSpeed = Double.NaN;
     private UUID prevLeaderId;
 
-    /** Переиспользуемый результат — для горячего пути evaluate(). */
+    // Переиспользуемый результат - для горячего пути evaluate().
     private final SafetyResult reusable = new SafetyResult(Verdict.ALLOW, Double.MAX_VALUE);
 
 
-    /**
-     * Оценить допустимость команды скорости {@code requestedSpeed}
-     * для нашего поезда в текущем контексте.
-     *
-     * @param ctx            контекст нашего поезда
-     * @param requestedSpeed желаемая скорость (+ = вперёд)
-     * @return SafetyResult с вердиктом и максимальной допустимой скоростью
-     */
+    // Оценить допустимость команды скорости {@code requestedSpeed}
     public SafetyResult evaluate(TrainControlContext ctx, double requestedSpeed) {
         if (ctx.derailed) {
             resetLeaderTracking();
@@ -128,7 +110,7 @@ public final class SafetyManager {
                 double leaderDecel = prevLeaderSpeed - leaderSpeed; // > 0 = тормозит
 
                 if (leaderDecel > LEADER_DECEL_THRESHOLD) {
-                    // Лидер резко затормозил — экстренная реакция
+                    // Лидер резко затормозил - экстренная реакция
                     double emergencyTarget = leaderSpeed * EMERGENCY_FOLLOW_SPEED_FACTOR;
                     prevLeaderSpeed = leaderSpeed;
                     prevLeaderId = obs.obstacleId;
@@ -144,13 +126,7 @@ public final class SafetyManager {
         return SafetyResult.ALLOW_FULL;
     }
 
-    /**
-     * Применить вердикт к контексту: корректирует скорость нашего поезда.
-     * Вызывается только для AI-поездов — не для Player-поездов.
-     *
-     * @param result  вердикт от {@link #evaluate}
-     * @param ctx     контекст нашего поезда
-     */
+    // Применить вердикт к контексту: корректирует скорость нашего поезда.
     public void applyVerdict(SafetyResult result, TrainControlContext ctx) {
         if (ctx.selfHandle == null) return;
 
@@ -180,7 +156,7 @@ public final class SafetyManager {
         }
     }
 
-    /** Сброс истории скорости лидера при смене состояния. */
+    // Сброс истории скорости лидера при смене состояния.
     public void resetLeaderTracking() {
         prevLeaderSpeed = Double.NaN;
         prevLeaderId = null;

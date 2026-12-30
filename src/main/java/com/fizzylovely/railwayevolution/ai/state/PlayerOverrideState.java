@@ -5,19 +5,7 @@ import com.fizzylovely.railwayevolution.ai.core.SafetyManager;
 import com.fizzylovely.railwayevolution.ai.core.TrainControlContext;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * PlayerOverrideState — управление игрока: AI полностью уступает.
- *
- * Экосистемная роль
- *   - Поезд игрока остаётся полноправным участником трафика
- *     другие AI-поезда «видят» его через PerceptionEngine и реагируют.
- *   - SafetyManager продолжает работать ТОЛЬКО для крайних случаев
- *     физическое перекрытие или сход с рельс блокируются даже для игрока.
- *   - Все AI-блокировки освобождаются при входе в это состояние.
- *
- * Переход назад в CRUISING: при потере управления игроком (playerControlled=false).
- *
- */
+// PlayerOverrideState - управление игрока: AI полностью уступает.
 public final class PlayerOverrideState implements TrainControlState {
 
     private final SafetyManager safety;
@@ -47,7 +35,7 @@ public final class PlayerOverrideState implements TrainControlState {
 
     @Override
     public @Nullable TrainStateId tick(TrainControlContext ctx) {
-        // Игрок отпустил управление → возврат к AI
+        // Игрок отпустил управление -> возврат к AI
         if (!ctx.playerControlled) {
             return TrainStateId.CRUISING;
         }
@@ -56,17 +44,17 @@ public final class PlayerOverrideState implements TrainControlState {
         SafetyManager.SafetyResult verdict = safety.evaluate(ctx, ctx.speed);
 
         if (verdict.blocks()) {
-            // ТОЛЬКО при overlap или derail — принудительная остановка
+            // ТОЛЬКО при overlap или derail - принудительная остановка
             safety.applyVerdict(verdict, ctx);
             CreateRailwayMod.aiDebug("[FSM] {} SAFETY VETO on player ({})",
                 shortId(ctx), verdict.verdict());
         }
-        // Всё остальное — игрок в полном контроле
+        // Всё остальное - игрок в полном контроле
 
         return null; // остаёмся в PLAYER_OVERRIDE
     }
 
-    /** PLAYER_OVERRIDE всегда допускает повторный перехват (это само перехватывающее состояние). */
+    // PLAYER_OVERRIDE всегда допускает повторный перехват (это само
     @Override
     public boolean allowsPlayerOverride(TrainControlContext ctx) { return true; }
 

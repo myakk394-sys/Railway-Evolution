@@ -8,16 +8,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Global registry of train priority levels.
- *
- * Thread-safe. Priorities persist until changed or the train is removed.
- * Can be changed at runtime without restart.
- *
- * Aging: trains at priority 0–4 that wait longer than AGING_THRESHOLD ticks
- * get a temporary +1 effective priority boost (capped at MAXIMUM).
- * Resets when the train starts moving. Prevents indefinite starvation.
- */
+// Global registry of train priority levels.
 public final class TrainPriorityRegistry {
 
     private static final TrainPriorityRegistry INSTANCE = new TrainPriorityRegistry();
@@ -63,9 +54,7 @@ public final class TrainPriorityRegistry {
         return priorities.getOrDefault(trainId, TrainPriorityLevel.NORMAL);
     }
 
-    /**
-     * Effective priority used in decisions — includes aging bonus if applicable.
-     */
+    // Effective priority used in decisions - includes aging bonus if
     public TrainPriorityLevel getEffectivePriority(UUID trainId) {
         TrainPriorityLevel base = priorities.getOrDefault(trainId, TrainPriorityLevel.NORMAL);
         if (base == TrainPriorityLevel.PLAYER || base == AGING_CEILING) return base;

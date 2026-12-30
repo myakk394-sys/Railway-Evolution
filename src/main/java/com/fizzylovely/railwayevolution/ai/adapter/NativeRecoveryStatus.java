@@ -1,6 +1,6 @@
 package com.fizzylovely.railwayevolution.ai.adapter;
 
-/** Read-only native Create state used by guarded navigation recovery. */
+// Read-only native Create state used by guarded navigation recovery.
 public record NativeRecoveryStatus(
         boolean destinationPresent, boolean finiteDistance,
         Boolean runtimePaused, String runtimeState, boolean schedulePresent, Integer currentEntry,

@@ -6,34 +6,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-/**
- * TrajectoryPredictor — прогнозирует траекторию поезда в пространстве и времени.
- * Использует кусочно-гладкую кинематику:
- *   - CRUISE: v = const
- *   - ACCELERATION: разгон до targetSpeed с ограничением maxSpeed
- *   - BRAKING: замедление до targetSpeed / 0
- *   - STOPPED: неподвижный поезд (резервирует текущую стоянку)
- *   - UNKNOWN: ручное управление игроком (динамический защитный пузырь)
- */
+// TrajectoryPredictor - прогнозирует траекторию поезда в пространстве и
 public class TrajectoryPredictor {
 
-    /**
-     * Построить прогноз временных слотов для приближающейся стрелки или перегона.
-     *
-     * @param trainId       UUID состава
-     * @param priority      Уровень приоритета состава (0..6)
-     * @param currentSpeed  Текущая скорость (блоков/тик)
-     * @param targetSpeed   Желаемая скорость (блоков/тик)
-     * @param maxSpeed      Максимальная скорость (блоков/тик)
-     * @param accel         Ускорение (блоков/тик^2)
-     * @param decel         Замедление (блоков/тик^2)
-     * @param distToTarget  Расстояние по дуге рельса до точки входа на стрелку (блоков)
-     * @param resourceLength Длина самого ресурса / зоны стрелки (блоков)
-     * @param trainLength   Длина состава (блоков)
-     * @param currentTick   Текущий игровой тик
-     * @param resourceId    ID узла стрелки или ребра
-     * @param isPlayer      Управляет ли поездом игрок
-     */
+    // Построить прогноз временных слотов для приближающейся стрелки или
     public static SpacetimeSlot predictJunctionSlot(
             UUID trainId,
             byte priority,
@@ -59,19 +35,18 @@ public class TrajectoryPredictor {
         switch (mode) {
             case UNKNOWN -> {
                 // Игрок за рулём: динамический защитный пузырь
-                // Бронируем немедленно от текущего тика до момента проезда тормозного пути + длины поезда
                 double brakeDist = (currentSpeed * currentSpeed) / (2.0 * Math.max(0.01, decel));
                 long totalTicksNeeded = (long) Math.ceil((distToTarget + resourceLength + trainLength + brakeDist) / vEff);
                 arrivalTicks = 0;
                 clearTicks = Math.max(30, totalTicksNeeded);
             }
             case STOPPED -> {
-                // Поезд стоит: если он уже на стрелке (distToTarget <= 0), держим слот занятым
+                // Поезд стоит: если он уже на стрелке (distToTarget <= 0), держим слот
                 if (distToTarget <= 0.5) {
                     arrivalTicks = 0;
                     clearTicks = 60; // Продлеваем бронь вперед на 3 секунды
                 } else {
-                    // Стоит перед стрелкой — на стрелку не въезжает
+                    // Стоит перед стрелкой - на стрелку не въезжает
                     arrivalTicks = Long.MAX_VALUE / 2;
                     clearTicks = arrivalTicks + 10;
                 }
@@ -83,7 +58,7 @@ public class TrajectoryPredictor {
                 double dAccel = currentSpeed * tToMax + 0.5 * a * tToMax * tToMax;
 
                 if (distToTarget <= dAccel) {
-                    // Достигнет стрелки ещё на этапе разгона: d = v0*t + 0.5*a*t^2 -> решаем квадратное уравнение
+                    // Достигнет стрелки ещё на этапе разгона: d = v0*t + 0.5*a*t^2 ->
                     double disc = currentSpeed * currentSpeed + 2.0 * a * distToTarget;
                     arrivalTicks = (long) Math.ceil((-currentSpeed + Math.sqrt(Math.max(0, disc))) / a);
                 } else {

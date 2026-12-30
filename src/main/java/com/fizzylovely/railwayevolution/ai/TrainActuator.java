@@ -8,11 +8,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.List;
 import java.util.UUID;
 
-/**
- * Compact command boundary between the decision core and Create's train adapter.
- * Read operations are delegated unchanged; all speed, brake, throttle and
- * navigation commands pass through this class.
- */
+// Compact command boundary between the decision core and Create's train
 public final class TrainActuator implements ITrainHandle {
     private final ITrainHandle train;
 

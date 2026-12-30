@@ -4,13 +4,7 @@ import com.fizzylovely.railwayevolution.CreateRailwayMod;
 import com.fizzylovely.railwayevolution.ai.core.TrainControlContext;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * TrafficJamState — пробка: поезд зажат спереди и сзади.
- *
- * Только последний поезд в колонне (spaceAvailableBehind=true) может
- * начать откат для разрешения пробки. Остальные просто ждут.
- *
- */
+// TrafficJamState - пробка: поезд зажат спереди и сзади.
 public final class TrafficJamState implements TrainControlState {
 
     private static final int JAM_REVERSE_WAIT_TICKS = 100; // 5 сек до решения откатиться
@@ -45,7 +39,7 @@ public final class TrafficJamState implements TrainControlState {
             return TrainStateId.YIELDING;
         }
 
-        // Мы последние в колонне → откатываемся после JAM_REVERSE_WAIT_TICKS
+        // Мы последние в колонне -> откатываемся после JAM_REVERSE_WAIT_TICKS
         long waited = ctx.currentTick - enteredTick;
         if (ctx.spaceAvailableBehind && waited > JAM_REVERSE_WAIT_TICKS) {
             return TrainStateId.REVERSING;

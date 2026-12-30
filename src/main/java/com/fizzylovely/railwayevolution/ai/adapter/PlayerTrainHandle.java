@@ -9,39 +9,16 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
-/**
- * PlayerTrainHandle — адаптер для поезда под управлением игрока.
- *
- * Делает поезд игрока равноправным участником экосистемы трафика
- * PerceptionEngine видит его через тот же ITrainHandle интерфейс,
- * что и AI-поезда. ObstacleProfile.leaderIsPlayer=true сигнализирует
- * SafetyManager о повышенной реакции.
- *
- * Ключевые свойства
- *   - setSpeed/setThrottle/forceStop/cancelNavigation → NO-OP.
- *     Нельзя переопределять волю игрока.
- *   - isPlayerControlled() → всегда true.
- *   - Скорость читается из базового AI-хэндла через делегирование.
- *     Не нужен второй VarHandle — данные уже прочитаны.
- *
- * Жизненный цикл
- *   Создаётся TrainAIManager.scanForTrains() когда detectPlayerRiding()
- *   возвращает игрока для данного поезда. Сохраняется пока игрок в кабине.
- *
- */
+// PlayerTrainHandle - адаптер для поезда под управлением игрока.
 public final class PlayerTrainHandle implements ITrainHandle {
 
-    /**
-     * Базовый хэндл поезда (Create1211TrainHandle).
-     * Делегируем все read-only операции чтения данных.
-     * Write-операции — NO-OP.
-     */
+    // Базовый хэндл поезда (Create1211TrainHandle).
     private final ITrainHandle delegate;
 
-    /** UUID игрока, управляющего поездом. */
+    // UUID игрока, управляющего поездом.
     private final UUID playerUUID;
 
-    /** Ссылка на ServerPlayer для оповещений SafetyManager. */
+    // Ссылка на ServerPlayer для оповещений SafetyManager.
     @Nullable
     private final ServerPlayer player;
 
@@ -67,16 +44,9 @@ public final class PlayerTrainHandle implements ITrainHandle {
     @Override public double getAcceleration() { return delegate.getAcceleration(); }
     @Override public double getThrottle()     { return delegate.getThrottle(); }
 
-// Команды → NO-OP (нельзя управлять поездом игрока)
+// Команды -> NO-OP (нельзя управлять поездом игрока)
 
-    /**
-     * NO-OP. Скорость поезда игрока устанавливает сам игрок.
-     * SafetyManager может вызвать этот метод при overlap/derail,
-     * но мы намеренно игнорируем — это ответственность самого игрока.
-     *
-     * Единственное исключение: если нужно ПРЕДУПРЕДИТЬ игрока
-     * это делается через отдельный канал (звук, чат), не через setSpeed.
-     */
+    // NO-OP. Скорость поезда игрока устанавливает сам игрок.
     @Override public void setSpeed(double speed)       { /* NO-OP */ }
     @Override public void setThrottle(double throttle) { /* NO-OP */ }
     @Override public void forceStop()                  { /* NO-OP */ }
@@ -90,10 +60,7 @@ public final class PlayerTrainHandle implements ITrainHandle {
     @Override public boolean isBlocked()         { return false; } // игрок сам видит
     @Override public boolean isPlayerControlled(){ return true; } // всегда true
 
-    /**
-     * Игрок всегда имеет абсолютный приоритет PLAYER (выше уровня 5).
-     * Не читает TrainPriorityRegistry — игрок не может потерять приоритет из-за aging.
-     */
+    // Игрок всегда имеет абсолютный приоритет PLAYER (выше уровня 5).
     @Override
     public com.fizzylovely.railwayevolution.ai.priority.TrainPriorityLevel getPriority() {
         return com.fizzylovely.railwayevolution.ai.priority.TrainPriorityLevel.PLAYER;
@@ -104,14 +71,11 @@ public final class PlayerTrainHandle implements ITrainHandle {
 
 // Навигация
 
-    /**
-     * Для поезда игрока возвращаем оставшееся расстояние из базового хэндла
-     * (если у поезда есть расписание и автопилот).
-     */
+    // Для поезда игрока возвращаем оставшееся расстояние из базового хэндла
     @Override public double  getDistanceToDestination() { return delegate.getDistanceToDestination(); }
     @Override public boolean hasDestination()           { return delegate.hasDestination(); }
 
-    /** Игрок сам видит сигнал — не блокируем его через нашу логику. */
+    // Игрок сам видит сигнал - не блокируем его через нашу логику.
     @Override public boolean isWaitingForSignal()      { return false; }
     @Override public double  getDistanceToSignal()     { return Double.MAX_VALUE; }
 
@@ -143,7 +107,7 @@ public final class PlayerTrainHandle implements ITrainHandle {
 
 // Вспомогательные
 
-    /** Ссылка на ServerPlayer для оповещений (null если игрок отключился). */
+    // Ссылка на ServerPlayer для оповещений (null если игрок отключился).
     @Nullable public ServerPlayer getPlayer() { return player; }
 
     private String getPlayerName() {

@@ -3,7 +3,7 @@ package com.fizzylovely.railwayevolution.ai.adapter;
 import java.util.Locale;
 import java.util.UUID;
 
-/** Immutable diagnostic view of the native Create 6.0.9 train state. */
+// Immutable diagnostic view of the native Create 6.0.9 train state.
 public record TrainDiagnosticSnapshot(
         UUID trainUuid,
         String trainName,

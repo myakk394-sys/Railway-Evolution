@@ -8,16 +8,13 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
+import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Create: Railway Evolution — Smart Train AI addon for Create Mod.
- * Vanilla edition: basic collision avoidance + player safety.
- * NeoForge 1.21.1 edition.
- */
+// Create: Railway Evolution - Smart Train AI addon for Create Mod.
 @Mod(CreateRailwayMod.MOD_ID)
 public class CreateRailwayMod {
 
@@ -26,21 +23,21 @@ public class CreateRailwayMod {
 
 // Conditional AI logging (respects /railway log toggle)
 
-    /** Log at INFO level only when AI logging is enabled via /railway log true. */
+    // Log at INFO level only when AI logging is enabled via /railway log
     public static void aiLog(String format, Object... args) {
         if (RailwayConfig.loggingEnabled) {
             LOGGER.info(format, args);
         }
     }
 
-    /** Log at DEBUG level only when AI logging is enabled. */
+    // Log at DEBUG level only when AI logging is enabled.
     public static void aiDebug(String format, Object... args) {
         if (RailwayConfig.loggingEnabled) {
             LOGGER.debug(format, args);
         }
     }
 
-    /** Log at WARN level only when AI logging is enabled. */
+    // Log at WARN level only when AI logging is enabled.
     public static void aiWarn(String format, Object... args) {
         if (RailwayConfig.loggingEnabled) {
             LOGGER.warn(format, args);
@@ -49,6 +46,8 @@ public class CreateRailwayMod {
 
     public CreateRailwayMod(IEventBus modEventBus, ModContainer modContainer) {
         modEventBus.addListener(this::onCommonSetup);
+        modEventBus.addListener(this::onConfigLoading);
+        modEventBus.addListener(this::onConfigReloading);
         modContainer.registerConfig(ModConfig.Type.COMMON, RailwayConfig.SPEC);
 
         // Register game event listener (server tick, commands, etc.)
@@ -65,5 +64,17 @@ public class CreateRailwayMod {
             TrainAIManager.initialize();
             LOGGER.info("[Railway Evolution] Train AI Manager initialized");
         });
+    }
+
+    private void onConfigLoading(final ModConfigEvent.Loading event) {
+        if (event.getConfig().getSpec() == RailwayConfig.SPEC) {
+            RailwayConfig.syncFromConfig();
+        }
+    }
+
+    private void onConfigReloading(final ModConfigEvent.Reloading event) {
+        if (event.getConfig().getSpec() == RailwayConfig.SPEC) {
+            RailwayConfig.syncFromConfig();
+        }
     }
 }

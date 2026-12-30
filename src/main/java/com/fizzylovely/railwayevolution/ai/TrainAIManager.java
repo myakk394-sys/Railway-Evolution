@@ -10,15 +10,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.IdentityHashMap;
 
-/**
- * Train AI Manager — global singleton managing all train AI controllers.
- *
- * Discovers Create Mod trains via reflection
- *   Create.RAILWAYS (GlobalRailwayManager) -> trains (Map<UUID, Train>)
- *
- * Each discovered train gets a TrainAIController that reads position/speed
- * and stops the train when another train is detected ahead.
- */
+// Train AI Manager - global singleton managing all train AI controllers.
 public class TrainAIManager {
 
     private static TrainAIManager instance;
@@ -28,29 +20,18 @@ public class TrainAIManager {
     private long lastTrainScanTick = 0;
     private long lastDiagnosticTick = 0;
 
-// Global per-tick scan maps — built once in buildScanMaps(), consumed by all controllers
+// Global per-tick scan maps - built once in buildScanMaps(), consumed
     private final TrainScanMaps scanMaps = new TrainScanMaps();
 
 // Global Priority Registry
-    // When a train has been starved (yielded too many times consecutively) it
-    // is granted a priority token here. Other trains check this registry before
-    // deciding whether to yield — if the approaching train has a token, they
-    // yield IMMEDIATELY instead of running their normal distance checks.
-    // Token maps trainId → expiry tick (automatically cleaned up each VBS cycle).
     private final ConcurrentHashMap<UUID, Long> priorityTokens = new ConcurrentHashMap<>();
 
-    /**
-     * Grant a priority token to a train for DURATION ticks.
-     * Called by TrainAIController when it detects starvation.
-     */
+    // Grant a priority token to a train for DURATION ticks.
     public void grantPriority(UUID trainId, long expiryTick) {
         priorityTokens.put(trainId, expiryTick);
     }
 
-    /**
-     * Return true if trainId currently holds a valid priority token.
-     * Automatically removes expired tokens.
-     */
+    // Return true if trainId currently holds a valid priority token.
     public boolean hasPriority(UUID trainId, long currentTick) {
         Long expiry = priorityTokens.get(trainId);
         if (expiry == null) return false;
@@ -61,12 +42,12 @@ public class TrainAIManager {
         return true;
     }
 
-    /** Revoke a train's priority token (called when train starts moving again). */
+    // Revoke a train's priority token (called when train starts moving
     public void revokePriority(UUID trainId) {
         priorityTokens.remove(trainId);
     }
 
-    /** Number of trains currently holding a priority token. */
+    // Number of trains currently holding a priority token.
     public int getPriorityTokenCount() { return priorityTokens.size(); }
 
     // Cached reflection for Create Mod classes
@@ -91,6 +72,9 @@ public class TrainAIManager {
 // Reset RNSA (Rail-Native Spacetime Architecture)
         com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance().clear();
         com.fizzylovely.railwayevolution.rnsa.dispatcher.SpacetimeLedger.getInstance().clear();
+        try {
+            com.fizzylovely.railwayevolution.tracklayer.TrackLayerMixinHelper.clear();
+        } catch (NoClassDefFoundError ignored) {}
         CreateRailwayMod.aiLog("[AI Manager] Initialized with fresh VBS, accident zones, train registries, junction reservations, EcosystemRegistry, PriorityRegistry, and RNSA");
     }
 
@@ -98,11 +82,9 @@ public class TrainAIManager {
         return instance;
     }
 
-    /**
-     * Main tick — called every server tick from the event handler.
-     */
+    // Main tick - called every server tick from the event handler.
     public void tick(ServerLevel level, long currentTick) {
-        if (!createModAvailable) return;
+        if (!createModAvailable || !RailwayConfig.aiEnabled) return;
 
         // Periodic: scan for new/removed trains
         int scanInterval = RailwayConfig.trainScanIntervalTicks.get();
@@ -112,19 +94,15 @@ public class TrainAIManager {
         }
 
 // Refresh EcosystemRegistry VarHandle cache (fast path, 0 boxing)
-        // Must run BEFORE controller ticks so PerceptionEngine has fresh data
         EcosystemRegistry eco = EcosystemRegistry.getInstance();
         eco.tickRefreshAll(currentTick);
 
-        // Recovery passenger scan. Normal player-control synchronization occurs in
-        // EcosystemRegistry.tickRefreshAll() every tick.
+        // Recovery passenger scan. Normal player-control synchronization occurs
         if (currentTick % 20 == 0) {
             eco.scanPlayerControls(level);
         }
 
 // Build global scan maps BEFORE controller ticks.
-        // One O(n) pass replaces the 3×n per-controller loops that were in graphWalkScan().
-        // Controllers read the pre-built maps via getScanMaps() → O(1) lookups.
         buildScanMaps();
 
         // Tick all AI controllers
@@ -156,9 +134,7 @@ public class TrainAIManager {
         }
     }
 
-    /**
-     * Initialize reflection access to Create Mod's GlobalRailwayManager.
-     */
+    // Initialize reflection access to Create Mod's GlobalRailwayManager.
     private void initCreateReflection() {
         if (reflectionReady) return;
 
@@ -255,9 +231,7 @@ public class TrainAIManager {
         }
     }
 
-    /**
-     * Scan Create Mod's train registry and attach/detach AI controllers.
-     */
+    // Scan Create Mod's train registry and attach/detach AI controllers.
     @SuppressWarnings("unchecked")
     private void scanForTrains(ServerLevel level) {
         if (!createModAvailable) return;
@@ -290,18 +264,21 @@ public class TrainAIManager {
 
             // Add controllers for new trains
             EcosystemRegistry eco = EcosystemRegistry.getInstance();
-            Set<UUID> activeIds = new HashSet<>();
+            Set<UUID> activeIds = new HashSet<>(Math.max(16, createTrains.size() * 2));
             for (Map.Entry<UUID, ?> entry : createTrains.entrySet()) {
                 UUID id = entry.getKey();
                 activeIds.add(id);
 
-                if (!controllers.containsKey(id)) {
+                TrainAIController existing = controllers.get(id);
+                if (existing == null) {
                     TrainAIController controller = new TrainAIController(id);
                     controller.bindCreateTrain(entry.getValue());
                     controllers.put(id, controller);
-                    CreateRailwayMod.aiLog("[AI Manager] Attached AI to train {}", id.toString().substring(0, 8));
+                    if (RailwayConfig.loggingEnabled) {
+                        CreateRailwayMod.aiLog("[AI Manager] Attached AI to train {}", id.toString().substring(0, 8));
+                    }
                 } else {
-                    controllers.get(id).bindCreateTrain(entry.getValue());
+                    existing.bindCreateTrain(entry.getValue());
                 }
 // Register in EcosystemRegistry for PerceptionEngine + PlayerTrainHandle
                 eco.getOrCreateAiHandle(id, entry.getValue());
@@ -314,11 +291,13 @@ public class TrainAIManager {
                     StoppedTrainRegistry.getInstance().remove(id);
                     MovingTrainRegistry.getInstance().remove(id);
                     JunctionReservationManager.getInstance().releaseAll(id);
-// Remove from EcosystemRegistry
                     eco.removeTrainHandle(id);
-// Remove from PriorityRegistry
                     com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry.getInstance().remove(id);
-                    CreateRailwayMod.aiLog("[AI Manager] Detached AI from train {}", id.toString().substring(0, 8));
+                    com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance().remove(id);
+                    com.fizzylovely.railwayevolution.rnsa.dispatcher.SpacetimeLedger.getInstance().releaseAll(id);
+                    if (RailwayConfig.loggingEnabled) {
+                        CreateRailwayMod.aiLog("[AI Manager] Detached AI from train {}", id.toString().substring(0, 8));
+                    }
                     return true;
                 }
                 return false;
@@ -331,7 +310,7 @@ public class TrainAIManager {
     }
 
     private void logDiagnostics() {
-        if (controllers.isEmpty()) return;
+        if (!RailwayConfig.loggingEnabled || controllers.isEmpty()) return;
 
         CreateRailwayMod.aiLog("[AI Diagnostics] Tracking {} trains, {} VBS, {} accident zones, {} priority tokens, {} stopped + {} moving, {} junction locks",
                 controllers.size(),
@@ -353,7 +332,7 @@ public class TrainAIManager {
         return Collections.unmodifiableCollection(controllers.values());
     }
 
-    /** : Pre-built global scan maps (never null). */
+    // : Pre-built global scan maps (never null).
     public TrainScanMaps getScanMaps() {
         return scanMaps;
     }
@@ -383,26 +362,12 @@ public class TrainAIManager {
         }
     }
 
-    /**
-     * : Build global scan maps in a single O(n) pass.
-     * edgeToTrain now stores EdgeOccupancy (multi-train per edge).
-     *
-     * Populates edgeToTrain, reverseEdgeMap, and junctionApproachMap
-     * from ALL controllers. Per-train filtering (self, bypass, etc.)
-     * is deferred to query time in TrainAIController.filterGlobalHit().
-     *
-     * Called once per tick BEFORE controller ticks. Uses data from the
-     * PREVIOUS tick (controllers haven't called updateTrainData yet),
-     * which is acceptable: trains move ≤1.4 blocks/tick and the
-     * ultra-close emergency scan runs per-tick regardless.
-     */
+    // : Build global scan maps in a single O(n) pass.
     private void buildScanMaps() {
         scanMaps.clear();
 
         for (TrainAIController ctrl : controllers.values()) {
-// edgeToTrain: leading + trailing edge → EdgeOccupancy
-// computeIfAbsent + add instead of putIfAbsent.
-            // Multiple trains on the same edge are all registered.
+// edgeToTrain: leading + trailing edge -> EdgeOccupancy
             Object leadEdge = ctrl.getLeadingEdge();
             Object trailEdge = ctrl.getTrailingEdge();
             if (leadEdge != null) {
@@ -416,17 +381,12 @@ public class TrainAIManager {
                     .add(ctrl);
             }
 
-// reverseEdgeMap: pre-computed reverse edge → controller
-            // Each controller computes myReverseLeadingEdge in readTrackGraphData().
-            // This is the edge(node2→node1) — the reverse of their forward direction.
-            // When our BFS walks edge(node1→node2), this map detects head-on trains.
+// reverseEdgeMap: pre-computed reverse edge -> controller
             Object revEdge = ctrl.getReverseLeadingEdge();
             if (revEdge != null)
                 scanMaps.reverseEdgeMap.putIfAbsent(revEdge, ctrl);
 
-// junctionApproachMap: node2 → closest controller approaching
-            // Distance tie-break — closest train to junction wins.
-            // Also populates junctionApproachDist (was declared but never filled).
+// junctionApproachMap: node2 -> closest controller approaching
             Object node2 = ctrl.getLeadingNode2();
             if (node2 != null && leadEdge != null && ctrl.getCurrentPosition() != null) {
                 EdgeOccupancy edgeOcc = scanMaps.edgeToTrain.get(leadEdge);

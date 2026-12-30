@@ -14,20 +14,7 @@ import java.lang.invoke.MethodType;
 import java.lang.invoke.VarHandle;
 import java.util.*;
 
-/**
- * Create1211TrainHandle — адаптер для Create 1.21.1 (NeoForge).
- *
- * Вся reflection и VarHandle сосредоточена ЗДЕСЬ.
- * Ядро (PerceptionEngine, StateMachine, SafetyManager) не импортирует
- * классы Create.
- *
- * Производительность
- *   - VarHandle для примитивов: нулевое боксирование (getSpeed, getThrottle...).
- *   - MethodHandle для методов: быстрее Class.getMethod().invoke().
- *   - Тяжёлые данные (граф, рёбра, сигнальные группы) кешируются.
- *   - Инициализация: ровно один раз при bindCreateTrain().
- *
- */
+// Create1211TrainHandle - адаптер для Create 1.21.1 (NeoForge).
 public final class Create1211TrainHandle implements ITrainHandle {
 
 // Static VarHandle/MethodHandle (один раз для всех экземпляров)
@@ -228,7 +215,7 @@ public final class Create1211TrainHandle implements ITrainHandle {
 
     @Override
     public List<UUID> getOccupiedSignalGroups() {
-        // Обновляем редко (каждые 20 тиков) — дорогое чтение
+        // Обновляем редко (каждые 20 тиков) - дорогое чтение
         return cachedSignalGroups;
     }
 
@@ -268,9 +255,7 @@ public final class Create1211TrainHandle implements ITrainHandle {
 
     // Cache refresh (вызывается каждый тик из TrainAIController)
 
-    /**
-     * Обновить лёгкие данные (скорость, флаги) — каждый тик.
-     */
+    // Обновить лёгкие данные (скорость, флаги) - каждый тик.
     public void refreshFast() {
         if (createTrainRef == null) return;
         getSpeed();         // обновляет cachedSpeed
@@ -280,9 +265,7 @@ public final class Create1211TrainHandle implements ITrainHandle {
         cachedOnGraph = (readGraphRef() != null);
     }
 
-    /**
-     * Обновить тяжёлые данные (позиция, граф, рёбра) — только при изменении скорости.
-     */
+    // Обновить тяжёлые данные (позиция, граф, рёбра) - только при изменении
     public void refreshFull(long currentTick) {
         if (createTrainRef == null) return;
         refreshPositionData();
@@ -379,11 +362,7 @@ public final class Create1211TrainHandle implements ITrainHandle {
         } catch (Exception e) { /* ignore */ }
     }
 
-    /**
-     * A Create manual flag is not proof of a driver: it can remain set after a
-     * stop or schedule transition. Only a live, non-spectator player passenger
-     * authorizes manual control.
-     */
+    // A Create manual flag is not proof of a driver: it can remain set
     private void refreshControllingPlayer() {
         UUID oldPlayerId = cachedControllingPlayerId;
         cachedControllingPlayerId = null;
@@ -432,7 +411,7 @@ public final class Create1211TrainHandle implements ITrainHandle {
             }
         } catch (Throwable ignored) { }
 
-        // No real driver: clear stale Create state so schedules continue normally.
+        // No real driver: clear stale Create state so schedules continue
         cachedManualTick = false;
         updatePriorityRegistration(oldPlayerId, null);
         clearStaleRuntimePause();
@@ -599,7 +578,6 @@ public final class Create1211TrainHandle implements ITrainHandle {
             VH_TP_BLOCKED  = safeVH(tpLookup, tpCls, "blocked", boolean.class);
 
             // ScheduleRuntime stores a simple pause flag that must be cleared after
-            // YIELD/STOP; do not cancel the existing Navigation path.
             Class<?> runtimeCls = Class.forName(
                 "com.simibubi.create.content.trains.schedule.ScheduleRuntime");
             MethodHandles.Lookup runtimeLookup = MethodHandles.privateLookupIn(
@@ -624,7 +602,7 @@ public final class Create1211TrainHandle implements ITrainHandle {
                                     String name, @Nullable Class<?> type) {
         try {
             if (type != null) return lookup.findVarHandle(cls, name, type);
-            // Если тип неизвестен — ищем через reflection
+            // Если тип неизвестен - ищем через reflection
             java.lang.reflect.Field f = findField(cls, name);
             if (f == null) return null;
             f.setAccessible(true);

@@ -13,12 +13,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Item registry for Create: Railway Evolution.
- * Register via DeferredRegister on the mod event bus.
- *
- * NeoForge 1.21.1: ArmorMaterial is now a Record registered via DeferredRegister.
- */
+// Item registry for Create: Railway Evolution.
 public class ModItems {
 
     public static final DeferredRegister<Item> ITEMS =
@@ -27,7 +22,7 @@ public class ModItems {
     public static final DeferredRegister<ArmorMaterial> ARMOR_MATERIALS =
             DeferredRegister.create(BuiltInRegistries.ARMOR_MATERIAL, CreateRailwayMod.MOD_ID);
 
-    /** Minimal ArmorMaterial for the AI Goggles (helmet-only, no real protection). */
+    // Minimal ArmorMaterial for the AI Goggles (helmet-only, no real
     public static final DeferredHolder<ArmorMaterial, ArmorMaterial> GOGGLES_MATERIAL =
             ARMOR_MATERIALS.register("goggles_material", () -> {
                 Map<ArmorItem.Type, Integer> defense = new EnumMap<>(ArmorItem.Type.class);
@@ -45,12 +40,7 @@ public class ModItems {
                 );
             });
 
-    /**
-     * AI Debug Goggles — when worn in the helmet slot, shows
-     *   - The 50-block forward scan beam (END_ROD particles)
-     *   - VBS track occupation (FLAME particles at reserved segment midpoints)
-     *   - Action-bar text with state/speed info for all trains within 141 blocks
-     */
+    // AI Debug Goggles - when worn in the helmet slot, shows
     public static final DeferredHolder<Item, Item> AI_GOGGLES =
             ITEMS.register("ai_goggles",
                     () -> new ArmorItem(GOGGLES_MATERIAL, ArmorItem.Type.HELMET,

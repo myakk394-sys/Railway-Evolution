@@ -1,6 +1,6 @@
 package com.fizzylovely.railwayevolution.ai.adapter;
 
-/** Package-private, Create-independent state machine for transient brake symmetry. */
+// Package-private, Create-independent state machine for transient brake
 final class TransientBrakeState {
     private static final double MIGRATION_THROTTLE = 1.0;
 
@@ -19,7 +19,6 @@ final class TransientBrakeState {
             return savedThrottle;
         }
         // Origin is unknown when this instance did not engage the brake.
-        // Never migrate persisted zero throttle during an ordinary release.
         return currentThrottle;
     }
 

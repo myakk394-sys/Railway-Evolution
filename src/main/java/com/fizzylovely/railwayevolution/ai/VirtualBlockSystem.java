@@ -7,15 +7,13 @@ import net.minecraft.core.BlockPos;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Virtual Block System (VBS) — менеджер динамической блокировки участков путей.
- */
+// Virtual Block System (VBS) - менеджер динамической блокировки
 public class VirtualBlockSystem {
 
     private static VirtualBlockSystem instance;
 
     public record SegmentKey(int dimHash, long posA, long posB) {
-        /** Create a normalized key (posA <= posB for deterministic ordering). */
+        // Create a normalized key (posA <= posB for deterministic ordering).
         public static SegmentKey of(int dimHash, BlockPos a, BlockPos b) {
             long la = a.asLong(), lb = b.asLong();
             return la <= lb ? new SegmentKey(dimHash, la, lb) : new SegmentKey(dimHash, lb, la);
@@ -30,13 +28,13 @@ public class VirtualBlockSystem {
         }
     }
 
-    /** Pre-computed dimension hash for "minecraft:overworld" — avoids hashCode() per call. */
+    // Pre-computed dimension hash for "minecraft:overworld" - avoids
     private static final int OVERWORLD_DIM_HASH = "minecraft:overworld".hashCode();
 
-    /** segment key -> active reservation */
+    // segment key -> active reservation
     private final Map<SegmentKey, TrackReservation> reservations = new ConcurrentHashMap<>();
 
-    /** trainId -> list of segment keys that train has reserved */
+    // trainId -> list of segment keys that train has reserved
     private final Map<UUID, List<SegmentKey>> trainReservations = new ConcurrentHashMap<>();
 
     private VirtualBlockSystem() {}
@@ -52,16 +50,7 @@ public class VirtualBlockSystem {
         instance = new VirtualBlockSystem();
     }
 
-    /**
-     * Attempt to reserve a track segment for a train.
-     *
-     * @param trainId       UUID of the requesting train
-     * @param segmentStart  Start node position of the segment
-     * @param segmentEnd    End node position of the segment
-     * @param forward       Direction of travel through the segment
-     * @param currentTick   Current server tick
-     * @return              ReservationResult indicating success or type of conflict
-     */
+    // Attempt to reserve a track segment for a train.
     public ReservationResult tryReserve(UUID trainId, BlockPos segmentStart, BlockPos segmentEnd,
                                          boolean forward, long currentTick) {
         return tryReserve(OVERWORLD_DIM_HASH, trainId, segmentStart, segmentEnd, forward, currentTick);
@@ -87,13 +76,13 @@ public class VirtualBlockSystem {
             return ReservationResult.GRANTED;
         }
 
-        // Same train renewing its own reservation — most common hot path, no new object
+        // Same train renewing its own reservation - most common hot path, no
         if (existing.getOwnerTrainId().equals(trainId)) {
             existing.renew(currentTick, ttl);
             return ReservationResult.GRANTED;
         }
 
-        // Conflict with another train — check head-on by comparing directions
+        // Conflict with another train - check head-on by comparing directions
         if (existing.isForward() != forward) {
             CreateRailwayMod.LOGGER.debug("[VBS] HEAD-ON conflict: train {} vs {} on segment {}",
                     trainId.toString().substring(0, 8),
@@ -107,16 +96,7 @@ public class VirtualBlockSystem {
         return ReservationResult.SAME_DIRECTION_CONFLICT;
     }
 
-    /**
-     * Reserve multiple segments ahead (look-ahead reservation).
-     * Stops at the first conflict and returns the result for that segment.
-     *
-     * @param trainId    UUID of the requesting train
-     * @param path       Ordered list of (start, end) node pairs along the path
-     * @param forward    Direction of travel
-     * @param currentTick Current server tick
-     * @return           List of results, one per segment attempted
-     */
+    // Reserve multiple segments ahead (look-ahead reservation).
     public List<ReservationResult> tryReservePath(UUID trainId, List<BlockPos[]> path,
                                                    boolean forward, long currentTick) {
         List<ReservationResult> results = new ArrayList<>();
@@ -137,9 +117,7 @@ public class VirtualBlockSystem {
         return results;
     }
 
-    /**
-     * Release all reservations held by a specific train.
-     */
+    // Release all reservations held by a specific train.
     public void releaseAll(UUID trainId) {
         List<SegmentKey> keys = trainReservations.remove(trainId);
         if (keys != null) {
@@ -153,9 +131,7 @@ public class VirtualBlockSystem {
         }
     }
 
-    /**
-     * Release a specific segment reservation if owned by the given train.
-     */
+    // Release a specific segment reservation if owned by the given train.
     public void releaseSegment(UUID trainId, BlockPos segmentStart, BlockPos segmentEnd) {
         SegmentKey key = SegmentKey.of(segmentStart, segmentEnd);
 
@@ -171,19 +147,14 @@ public class VirtualBlockSystem {
         }
     }
 
-    /**
-     * Check if a segment is currently reserved by any train.
-     */
+    // Check if a segment is currently reserved by any train.
     public boolean isSegmentReserved(BlockPos segmentStart, BlockPos segmentEnd, long currentTick) {
         SegmentKey key = SegmentKey.of(segmentStart, segmentEnd);
         TrackReservation existing = reservations.get(key);
         return existing != null && existing.isActive() && !existing.isExpired(currentTick);
     }
 
-    /**
-     * Get the train ID that currently holds reservation on a segment.
-     * Returns null if the segment is free.
-     */
+    // Get the train ID that currently holds reservation on a segment.
     public UUID getSegmentOwner(BlockPos segmentStart, BlockPos segmentEnd, long currentTick) {
         SegmentKey key = SegmentKey.of(segmentStart, segmentEnd);
         TrackReservation existing = reservations.get(key);
@@ -193,10 +164,7 @@ public class VirtualBlockSystem {
         return null;
     }
 
-    /**
-     * Periodic cleanup: remove expired reservations.
-     * Called every N ticks from the event handler.
-     */
+    // Periodic cleanup: remove expired reservations.
     public void cleanupExpired(long currentTick) {
         Iterator<Map.Entry<SegmentKey, TrackReservation>> it = reservations.entrySet().iterator();
         while (it.hasNext()) {
@@ -216,16 +184,12 @@ public class VirtualBlockSystem {
         }
     }
 
-    /**
-     * Get the total number of active reservations (for diagnostics).
-     */
+    // Get the total number of active reservations (for diagnostics).
     public int getActiveReservationCount() {
         return reservations.size();
     }
 
-    /**
-     * For debug visualizer: returns a snapshot of reserved segment midpoints grouped by train.
-     */
+    // For debug visualizer: returns a snapshot of reserved segment
     public Map<UUID, List<BlockPos>> getReservationMidpoints() {
         Map<UUID, List<BlockPos>> result = new HashMap<>();
         for (TrackReservation res : reservations.values()) {
@@ -240,19 +204,13 @@ public class VirtualBlockSystem {
         return result;
     }
 
-    /**
-     * Get the number of segments reserved by a specific train.
-     */
+    // Get the number of segments reserved by a specific train.
     public int getTrainReservationCount(UUID trainId) {
         List<SegmentKey> keys = trainReservations.get(trainId);
         return keys != null ? keys.size() : 0;
     }
 
-    /**
-     * Generate a normalized segment key from two BlockPos positions ().
-     * : Returns a record-based key instead of String concatenation.
-     * Kept as public static for backward compatibility with external callers.
-     */
+    // Generate a normalized segment key from two BlockPos positions ().
     public static SegmentKey makeSegmentKey(BlockPos a, BlockPos b) {
         return SegmentKey.of(a, b);
     }
@@ -266,15 +224,13 @@ public class VirtualBlockSystem {
         trainReservations.computeIfAbsent(trainId, k -> new ArrayList<>()).add(key);
     }
 
-    /**
-     * Result of a reservation attempt.
-     */
+    // Result of a reservation attempt.
     public enum ReservationResult {
-        /** Segment successfully reserved for the requesting train. */
+        // Segment successfully reserved for the requesting train.
         GRANTED,
-        /** Segment is held by an oncoming train — critical head-on conflict. */
+        // Segment is held by an oncoming train - critical head-on conflict.
         HEAD_ON_CONFLICT,
-        /** Segment is held by a train going the same direction — queue behind it. */
+        // Segment is held by a train going the same direction - queue behind it.
         SAME_DIRECTION_CONFLICT
     }
 }

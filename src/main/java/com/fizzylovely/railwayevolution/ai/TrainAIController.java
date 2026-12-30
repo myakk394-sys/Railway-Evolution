@@ -21,24 +21,7 @@ import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * 
- *
- * Train AI Controller — the "brain" of a single train.
- *
- * Integrates with Create Mod's Train, Navigation, Carriage, CarriageBogey,
- * and TravellingPoint classes via reflection.
- *
- * Key Create Mod fields used
- * Train.speed (double) — current speed
- * Train.targetSpeed (double) — target speed set by Navigation
- * Train.carriages (List) — list of Carriage objects
- * Train.navigation (Navigation) — pathfinding controller
- * Train.derailed (boolean) — derailment flag
- * Navigation.distanceToDestination (double)
- * Carriage.bogeys (Couple) — front/rear bogeys
- * CarriageBogey -> TravellingPoint -> TrackNode -> TrackNodeLocation (Vec3i)
- */
+// Train AI Controller - the "brain" of a single train.
 public class TrainAIController {
 
     private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Field>> FIELD_CACHE = new ConcurrentHashMap<>();
@@ -54,8 +37,6 @@ public class TrainAIController {
     private boolean isEmergency;
 
 // Convoy / Following mode
-    // When we are trailing a train at similar speed with a safe following gap,
-    // enter FOLLOWING instead of YIELDING so we continue at matched speed.
     private UUID convoyLeaderId = null; // UUID of the train we are following
     private double convoyTargetSpeed = 0; // matched speed (m/t)
     private int convoyFollowTicks = 0; // ticks continuously in following mode
@@ -65,19 +46,13 @@ public class TrainAIController {
     private static final double CONVOY_MAX_GAP = 40.0; // max gap to still follow (blocks)
 
 // Kinematic braking
-    // Deceleration constant: 0.06 b/t² ≈ comfortable passenger deceleration.
-    // Used to compute required braking distance: d = v²/(2a)
     private static final double DECEL_RATE = 0.0375; // blocks/tick² — Create's default (trainAcceleration=15/400)
     private static final double DECEL_RATE_EMERG = 0.12; // emergency hard-stop deceleration
 
 // Predictive TTC (Time To Collision)
-    // If the closing speed and gap give TTC < CRITICAL_TTC_TICKS, perform hard
-    // stop.
     private static final int CRITICAL_TTC_TICKS = 30; // < 1.5 s TTC → hard stop
 
 // WFC distance history for exit hysteresis
-    // Track the last 3 physical distances to the locked WFC obstacle.
-    // Only exit WFC when ALL recent samples are >= BUFFER_CLEARANCE (8 blocks).
     private final double[] wfcDistHistory = { -1, -1, -1 };
     private int wfcDistIdx = 0;
 
@@ -109,99 +84,69 @@ public class TrainAIController {
     private BlockPos obstaclePosition;
     private UUID obstacleTrainId;
 
-    // Direction tracking (for the directional forward scan "invisible stick")
+    // Direction tracking (for the directional forward scan "invisible
     private BlockPos previousPosition;
     private Vec3 previousPrecisePosition;
     double headingX; // normalized unit vector (package-visible for visualizer)
     double headingZ;
     private boolean headingFromMovement; // true if heading was computed from actual movement
 
-    // Bypass mode — when bypassing/reversing, completely ignore the train we're
-    // going around so the beam doesn't re-detect it on the parallel track
+    // Bypass mode - when bypassing/reversing, completely ignore the train
     private UUID bypassingTrainId;
     private long bypassModeUntilTick;
     private static final int BYPASS_MODE_TICKS = 300; // 15 seconds of ignore mode
 
-    // WFC safety: when entering WAIT_FOR_CLEARANCE, lock the triggering train's
-    // UUID.
-    // Used to verify the obstacle is still physically far enough away before
-    // granting
-    // clearance — prevents false clearance_granted during curve edge transitions
-    // where
-    // graphWalkScan temporarily returns null because myLeadingEdge is null.
+    // WFC safety: when entering WAIT_FOR_CLEARANCE, lock the triggering
     private UUID wfcObstacleTrainId = null;
     private static final double BEAM_LATERAL_TOLERANCE = 1.5; // straight track beam
 
 // Junction entry blocking
-    // When BFS says the junction exit is not clear, we stop BEFORE entering.
-    // This flag prevents the normal YIELDING → REVERSING escalation: junction
-    // congestion is temporary and should NOT trigger a reverse maneuver.
     private boolean junctionEntryBlocked = false;  // true while stopped at junction approach
     private long    junctionEntryBlockedSince = -1; // tick when we first stopped for junction
 
 // Junction Yield Invisibility
-    // When we yield at a junction, we store the UUID of the train we're yielding TO.
-    // That train's junction checks will see us as "invisible" (skip us), so it can
-    // pass through freely without also trying to yield to us → breaks mutual deadlock.
-    // Reset when junction clears or timeout fires.
     private UUID junctionYieldingToId = null;
     private long junctionYieldingSince = -1;
     private static final double BEAM_LATERAL_TOLERANCE_CURVE = 3.5; // curve / turn beam — wider to catch trains around bends
-    // (: was 1.0 which was TIGHTER than straight — completely wrong!
-    // On curves, trains are laterally offset from a straight-line scan ray,
-    // so we need a WIDER beam to detect them)
+    // (: was 1.0 which was TIGHTER than straight - completely wrong!
 
 // Priority / Pass-Signal system
-    // When consecutiveYields >= STARVATION_THRESHOLD, this train earns a
-    // priority token: approaching trains yield to IT instead of vice versa.
-    // Token is revoked when the train successfully resumes CRUISING.
     private int  consecutiveYields = 0;   // trains yielded to consecutively
     private long yieldSessionStart = -1;  // tick when current yield session started
     private static final int  STARVATION_THRESHOLD    = 4;    // yield to 4 trains → earn token
     private static final long PRIORITY_DURATION_TICKS = 200L; // 10 s of right-of-way
 
 // Curve-exit lane merge
-    // After leaving a curve/turn edge, reduce speed briefly so main-line
-    // trains have time to detect and smoothly brake for the merging train.
     private boolean wasOnCurvedEdge = false; // edge type from last tick
     private long    curveExitTick   = -1;    // when we exited the curve
     private static final int    CURVE_MERGE_TICKS        = 50;  // 2.5 s merge window
     private static final double CURVE_MERGE_SPEED_FACTOR = 0.70; // : raised from 0.55 — Create already slows via maxTurnSpeed()
 
-    // Dynamic beam tolerance — updated every tick based on current edge type
+    // Dynamic beam tolerance - updated every tick based on current edge type
     private double currentBeamTolerance = BEAM_LATERAL_TOLERANCE;
 
-    // Avoidance marker — after reversing from a jam, remember the blocked edge
-    // and the train that was blocking so we immediately yield if still there
+    // Avoidance marker - after reversing from a jam, remember the blocked
     private Object blockedEdge; // myLeadingEdge at the moment we started reversing
     private UUID blockedByTrainId; // obstacle train at reversal start
     private long avoidanceUntilTick; // ticks until avoidance marker expires
     private static final int AVOIDANCE_TICKS = 250; // ~12 seconds
 
-    // Smart Junction re-routing — after being stuck for REROUTE_WAIT_TICKS, cancel
-    // navigation so Create re-pathfinds; hysteresis prevents thrashing at switches
+    // Smart Junction re-routing - after being stuck for REROUTE_WAIT_TICKS
     private long junctionBlockedSinceTick = -1; // tick when we entered blocked-waiting state
     private long lastRerouteTick = -1; // last tick we triggered a reroute
     private static final int REROUTE_WAIT_TICKS = 40; // 2 s before attempting reroute
     private static final int REROUTE_COOLDOWN_TICKS = 200; // 10 s minimum between reroutes
 
-    // Proactive detour backoff () — prevents nav-cancel spam when the
-    // alternate
-    // branch turns out to be a dead-end/siding that Create can't route through.
-    // Cooldown doubles each failed attempt: 200 → 400 → 800 ticks. After 3 retries
-    // the detour is abandoned and the train falls back to normal graduated braking.
+    // Proactive detour backoff () - prevents nav-cancel spam when the
     private long proactiveDetourTick = -1;
     private int proactiveDetourRetries = 0;
     private BlockPos proactiveDetourPos = null;
 
-    // Stuck-CRUISING backoff () — same exponential cooldown when Create
-    // repeatedly fails to re-path after navigation cancel.
+    // Stuck-CRUISING backoff () - same exponential cooldown when Create
     private int stuckCruisingRetries = 0;
     private BlockPos lastStuckCruisingPos = null;
 
-    // Stuck CRUISING recovery — if speed≈0 in CRUISING with active navigation for N
-    // ticks,
-    // cancel navigation so Create re-pathfinds (handles broken-rail dead-ends).
+    // Stuck CRUISING recovery - if speed≈0 in CRUISING with active
     private static final int STUCK_CRUISING_REROUTE_TICKS = 120; // 6 s
 
     // Cached TrackGraph data for same-track detection
@@ -219,10 +164,6 @@ public class TrainAIController {
     private boolean playerControlled;
 
 // Junction Ghost Pass
-    // When we yield at a junction because another train is closer, we add that
-    // train's UUID here with an expiry tick. During the ghost period we skip it
-    // in ALL obstacle scans so it can pass through without us stopping again.
-    // Key = UUID of the passing train, Value = tick when ghost expires.
     private final java.util.concurrent.ConcurrentHashMap<UUID, Long> junctionGhostPassMap
             = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long GHOST_PASS_TICKS = 60L; // 3 seconds
@@ -272,18 +213,13 @@ public class TrainAIController {
     // Graph-walk scanner: TravellingPoint data for leading carriage
     private Object myLeadingNode1; // TravellingPoint.node1 (TrackNode)
     private Object myLeadingNode2; // TravellingPoint.node2 (forward direction)
-    // Last-known edge/node data — persists when Create clears TravellingPoint on
-    // stopped trains.
-    // isOnSameTrack() uses these as fallback so stopped trains remain detectable to
-    // scanners.
+    // Last-known edge/node data - persists when Create clears
     private Object myLastLeadingEdge;
     private Object myLastLeadingNode1;
     private Object myLastLeadingNode2;
     private double myLastLeadingEdgePos;
     private double myLeadingEdgePos; // TravellingPoint.position on leading edge
-// Pre-computed reverse edge (edge from myLeadingNode2 → myLeadingNode1).
-    // Stored per-controller so TrainAIManager.buildScanMaps() can populate reverseEdgeMap
-    // without calling invokeGetConnectionsFrom() per-train (avoids O(n) reflection in manager).
+// Pre-computed reverse edge (edge from myLeadingNode2 ->
     Object myReverseLeadingEdge;
     private double graphDistanceToObstacle = -1; // graph distance (blocks), -1 = n/a
     private boolean graphScanActive; // true if last detection was via graph walk
@@ -297,64 +233,33 @@ public class TrainAIController {
     private Method nodeGetLocationMethod; // TrackNode.getLocation() → TrackNodeLocation (extends BlockPos)
     private Method getTotalLengthMethod; // Train.getTotalLength() → int
 
-    // Route-aware BFS scanner: node-level next-hop map for SIDE_TRACK filtering.
+    // Route-aware BFS scanner: node-level next-hop map for SIDE_TRACK
     
-    // Navigation.currentPath = List<Couple<TrackNode>> (confirmed via javap, Create
-    // 6.0.1-41)
-    // Each Couple(nodeA, nodeB) describes one directed hop along our route.
+    // Navigation.currentPath = List<Couple<TrackNode>> (confirmed via
     
-    // routeNextHop maps: nodeA → nodeB (identity-based)
-    // In BFS: if routeNextHop contains the current node, ONLY take the branch to
-    // routeNextHop.get(node).
-    // This constrains BFS to our scheduled route without needing edge-object
-    // resolution.
-    // Falls back gracefully (map empty → BFS unrestricted) if reflection fails.
+    // routeNextHop maps: nodeA -> nodeB (identity-based)
     private final IdentityHashMap<Object, Object> routeNextHop = new IdentityHashMap<>();
     private Field navCurrentPathField = null;
     private boolean navPathReflInit = false;
 
     // Per-scan classification flags (set by graphWalkScan, consumed by
-    // scanForObstacleController / handleObstacleDetected)
     private boolean graphHitIsParkingZone = false; // hit train is at a dead-end (depot/station)
     private boolean graphHitIsDeparting = false; // hit train is ahead, same direction, faster
     private boolean graphHitIsHeadOn = false; // hit train is head-on (oncoming via reverseEdgeMap or converging at
                                               // junction)
-    // Set when BFS found a junction where our primary route is blocked BUT an
-    // alternative
-    // branch edge is FREE. scanForObstacleController will trigger an immediate
-    // navigation
-    // cancel so Create re-pathfinds via the free branch — proactive detour.
     private boolean graphFoundFreeDetour = false;
-    // True when this train is heading AGAINST the edge's natural (node1→node2)
-    // direction.
-    // Used as the primary right-of-way decider: wrong-way train yields to the
-    // rightful train.
+    // True when this train is heading AGAINST the edge's natural
     private boolean isWrongWay = false;
-    // Set when BFS found a junction ahead (≥3 connections) whose exit side has
-    // insufficient
-    // free space for this train's full length. Train stops before entering to avoid
-    // gridlock.
+    // Set when BFS found a junction ahead (≥3 connections) whose exit side
     private boolean graphJunctionNotEnoughSpace = false;
 // UUID of the train that triggered graphJunctionNotEnoughSpace
-    // (used for yield invisibility — the train we yield to won't see us)
     private UUID graphJunctionYieldToId = null;
     // Key of the junction this train currently has reserved ().
-    // Released when: (a) train passes through, (b) train no longer approaching,
-    // (c) train removed. -1 = no reservation.
     private long lastReservedJunctionKey = -1;
     // Set to true when graphWalkScan fully executed (had valid graph data),
-    // regardless of result.
-    // scanForObstacleController skips the fallback beam scanner when this is true,
-    // because
-    // the BFS result is then authoritative (route clear → no obstacle).
     boolean graphScanRan = false;
 
 // Adaptive track-size scaling ()
-    // On small loops/tracks (20-30 blocks total), the standard BUFFER_CRITICAL=8
-    // and detection range=50 cause gridlock — there's not enough space for trains
-    // to keep those distances. localTrackCapacity = max forward distance the BFS
-    // could walk. bufferScale = 0.3..1.0 based on that.
-    // Small track (≤ 30b) → scale 0.3, medium (30-100b) → 0.3-1.0, large (≥100b) → 1.0
     private double localTrackCapacity = 100.0; // blocks, default = assume large
     private double bufferScale = 1.0;         // 0.3 .. 1.0
 
@@ -364,19 +269,13 @@ public class TrainAIController {
     private final PerceptionEngine perceptionV2 = new PerceptionEngine();
     private ObstacleProfile cachedObstacleProfile;
 
-    /**
-     * True when the new FSM is in FLOW_FOLLOWER state.
-     * Used to prevent old YIELDING escalation from firing while following a leader.
-     */
+    // True when the new FSM is in FLOW_FOLLOWER state.
     private boolean InFlowFollower = false;
 
-    /**
-     * Cached speed target from FLOW_FOLLOWER — applied to override old convoy code.
-     * 0 = FLOW_FOLLOWER not active this tick.
-     */
+    // Cached speed target from FLOW_FOLLOWER - applied to override old
     private double FlowTargetSpeed = 0;
 
-    /** Last tick the new ecosystem scan ran (staggered every 3 ticks). */
+    // Last tick the new ecosystem scan ran (staggered every 3 ticks).
     private long LastEcoScanTick = -1;
 
     public TrainAIController(UUID trainId) {
@@ -401,16 +300,14 @@ public class TrainAIController {
         if (!reflectionInitialized) {
             initReflection();
         }
-        // World load / train attachment: ensure throttle is restored so the train isn't frozen from NBT
+        // World load / train attachment: ensure throttle is restored so the
         if (this.currentState == TrainState.CRUISING && !this.playerControlled) {
             restoreThrottle();
             wakeCreateNavigation();
         }
     }
 
-    /**
-     * Cache reflection Field objects once so we don't do lookups every tick.
-     */
+    // Cache reflection Field objects once so we don't do lookups every tick.
     private void initReflection() {
         if (reflectionInitialized || createTrainRef == null)
             return;
@@ -432,7 +329,7 @@ public class TrainAIController {
             occupiedSignalBlocksField = findField(cls, "occupiedSignalBlocks");
             stressField = findField(cls, "stress");
 
-            // Train.acceleration() method — returns actual decel/accel rate from config
+            // Train.acceleration() method - returns actual decel/accel rate from
             try {
                 accelerationMethod = cls.getMethod("acceleration");
                 accelerationMethod.setAccessible(true);
@@ -447,10 +344,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Resolve TrackEdge.isTurn() method lazily from the first available edge.
-     * Called once after we get an edge object.
-     */
+    // Resolve TrackEdge.isTurn() method lazily from the first available
     private void initIsTurnMethod(Object edgeObject) {
         if (isTurnMethod != null || edgeObject == null)
             return;
@@ -463,40 +357,31 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Main tick — called every server tick by TrainAIManager.
-     */
+    // Main tick - called every server tick by TrainAIManager.
     public void tick(ServerLevel level, long currentTick) {
         if (createTrainRef == null)
             return;
         this.lastKnownLevel = level;
 
-        // Step 1: Read all train data from Create Mod
+        // Read all train data from Create Mod
         updateTrainData(level);
 
 // Ecosystem tick (FLOW_FOLLOWER + player emergency brake)
-        // Runs before all state-machine guards so FLOW_FOLLOWER speed is available.
-        // Results stored in InFlowFollower / FlowTargetSpeed for use below.
         tickEcosystemV2(level, currentTick);
 
-// Create API guards — don't fight Create's own systems
+// Create API guards - don't fight Create's own systems
 
-        // Guard 1: If Create is waiting for a RED SIGNAL, don't interfere.
-        // Create's Navigation already handles braking to signal distance.
-        // Our AI adding speed control on top creates jittery "fight" behavior.
+        // If Create is waiting for a RED SIGNAL, don't interfere.
         if (createWaitingForSignal && !playerControlled && aiEnabled) {
             // Only suppress if signal is reasonably close (< 30 blocks)
-            // Far signals don't affect immediate behavior
             if (createDistToSignal < 30.0) {
                 // Let Create handle signal braking. Don't scan or override speed.
-                // But still update registries so other trains see us.
                 updateRegistries(currentTick);
                 return;
             }
         }
 
-        // Guard 2: If Create says we're blocked (end of track), stop forward movement.
-        // Do not return early if already stopped, allowing reverse maneuvers and clearance evaluation.
+        // If Create says we're blocked (end of track), stop forward movement.
         if (createBlocked && !playerControlled && aiEnabled && direction && currentSpeed > 0.05) {
             if (currentState == TrainState.CRUISING) {
                 forceStop();
@@ -506,7 +391,7 @@ public class TrainAIController {
             return;
         }
 
-        // Guard 3: High stress → preventive slowdown before derail at stress>4.
+        // High stress -> preventive slowdown before derail at stress>4.
         if (createStress != null && !playerControlled && aiEnabled && currentSpeed > 0.3) {
             double maxStress = 0;
             for (double s : createStress) maxStress = Math.max(maxStress, s);
@@ -524,23 +409,13 @@ public class TrainAIController {
         }
 
 // PER-TICK STOP ENFORCEMENT
-        // Create's physics overrides speed/throttle every tick.
-        // WAIT_FOR_CLEARANCE and TRAFFIC_JAM: train must be completely motionless
-        // re-apply forceStop every tick.
-        // YIELDING is intentionally NOT in this list: kinematic braking in
-        // handleObstacleDetected() controls the speed smoothly. Adding forceStop here
-        // zeros speed every tick and then Create tries to re-accelerate → "rolling then
-        // abrupt stop" pattern.
         if (!playerControlled && aiEnabled
                 && (currentState == TrainState.WAIT_FOR_CLEARANCE
                     || currentState == TrainState.TRAFFIC_JAM)) {
             forceStop();
-            // Don't return — still need to re-evaluate if obstacle is gone
+            // Don't return - still need to re-evaluate if obstacle is gone
 
 // WFC / JAM auto-timeout (400 ticks = 20 seconds)
-            // If stuck this long with no resolution, force-release.
-            // Covers edge cases where obstacle disappeared but scanner missed it.
-            // Reduced from 600t to 400t for better traffic flow.
             long timeInState = currentTick - stateEnteredTick;
             if (timeInState > 400) {
                 forceRelease(currentTick, "wfc_timeout_30s");
@@ -548,8 +423,7 @@ public class TrainAIController {
             }
         }
 
-        // Reset stuck-state backoff counters whenever the train is visibly moving.
-        // This means a previous nav-cancel actually worked — counters back to zero.
+        // Reset stuck-state backoff counters whenever the train is visibly
         if (currentSpeed > 0.1) {
             stuckCruisingRetries = 0;
             lastStuckCruisingPos = null;
@@ -558,12 +432,9 @@ public class TrainAIController {
         }
 
         // If a player is manually controlling this train, skip ALL AI logic.
-        // The train's position is still updated above so OTHER AI trains see it
-        // as an obstacle and brake accordingly.
         if (playerControlled || !aiEnabled) {
             if (currentState != TrainState.CRUISING) {
                 // Fully release any AI stop state so the player gets immediate control.
-                // Clear WFC hysteresis so Create's throttle is not still locked at 0.
                 Arrays.fill(wfcDistHistory, -1);
                 wfcDistIdx = 0;
                 wfcObstacleTrainId = null;
@@ -576,26 +447,21 @@ public class TrainAIController {
                 // Restore throttle ONCE so the player has full control immediately.
                 restoreThrottle();
                 // Do NOT call wakeCreateNavigation() when player is in control!
-                // wakeCreateNavigation() sets runtime.paused = false, which removes
-                // the player's manual control — causing the train to fight the player.
                 if (!playerControlled) {
                     wakeCreateNavigation();
                 }
                 transitionTo(TrainState.CRUISING, currentTick, playerControlled ? "player_control" : "ai_disabled");
             }
-// FIX : Player trains MUST stamp VBS so other AI trains detect them!
-            // Without proactiveReserve(), the player's train is invisible to graphWalkScan
-            // and VBS segment checks → AI trains pass right through player-controlled trains.
+// Player trains MUST stamp VBS so other AI trains detect them!
             proactiveReserve(currentTick);
             updateRegistries(currentTick);
             return;
         }
 
-        // Stamp VBS footprint so other trains can see us in segment-conflict checks
+        // Stamp VBS footprint so other trains can see us in segment-conflict
         proactiveReserve(currentTick);
 
-        // Step 2b: Player safety system — detect players on tracks ahead ()
-        // Takes absolute priority over train-train collision logic.
+        // Player safety system - detect players on tracks ahead ()
         if (RailwayConfig.safeModeEnabled) {
             ServerPlayer playerOnTrack = scanForPlayerOnTrack(level);
             if (playerOnTrack != null) {
@@ -603,7 +469,7 @@ public class TrainAIController {
                 handlePlayerOnTrack(playerOnTrack, playerDist, currentTick);
                 return; // Player safety overrides all other AI logic this tick
             } else if (warningPlayerUUID != null) {
-                // Player moved away — reset warning state
+                // Player moved away - reset warning state
                 playerWhistleStartTick = -1;
                 warningPlayerUUID = null;
             }
@@ -615,7 +481,7 @@ public class TrainAIController {
         // Initialize graph-walk reflection for obstacle scanning
         initGraphWalkReflection();
 
-// Auto-expire junction yield invisibility (15s max, or when the other train has moved away)
+// Auto-expire junction yield invisibility (15s max, or when the other
         if (junctionYieldingToId != null && junctionYieldingSince >= 0) {
             boolean shouldExpire = (currentTick - junctionYieldingSince) > 300;
             if (!shouldExpire) {
@@ -646,8 +512,6 @@ public class TrainAIController {
         boolean obstacleDetected = obstacleController != null;
 
         // Ghost-pass override (CORRECT direction)
-        // We are the WINNER/passer. The yielder set junctionYieldingToId = our trainId.
-        // If scan found a train yielding TO US, skip it so we can cross freely.
         if (obstacleDetected && obstacleController != null && isIgnoringDisputedTrain(obstacleController)) {
             CreateRailwayMod.aiDebug(
                     "[Junction] {} completely ignoring disputed/yielding train {}",
@@ -656,21 +520,14 @@ public class TrainAIController {
             obstacleController = null;
             obstacleDetected = false;
         }
-        // NOTE: Junction proximity post-scan was REMOVED here.
-        // It caused cross-intersection deadlocks where ALL trains would yield
-        // to each other simultaneously. BFS junction checks (mutex + converge)
-        // are sufficient. The mutex reservation is the single source of truth.
+        // Junction proximity post-scan was REMOVED here.
 
         // Physical proximity scan: last-resort collision guard. Runs every tick.
-        // Last-resort collision guard. Runs every tick.
-        // ONLY overrides BFS when it finds something SIGNIFICANTLY closer (>4b).
-        // graphScanRan=true + no BFS obstacle = BFS says path clear = skip far zone.
         if (currentPosition != null && currentSpeed > 0.02 && headingFromMovement) {
             TrainAIManager emMgr = TrainAIManager.getInstance();
             if (emMgr != null) {
                 double emergencyRange = 20.0;
                 // Omni zone: tight range, catches junction cross-traffic
-                // FIX: reduced 8→5 blocks to avoid catching parallel-track trains
                 double junctionOmniRange = 5.0;
                 double closestEmDist = emergencyRange + 1;
                 TrainAIController closestEmHit = null;
@@ -695,9 +552,8 @@ public class TrainAIController {
 
                     if (dist <= junctionOmniRange) {
                         // Ultra-close omni zone \u2014 catches junction cross-traffic
-                        // Skip if clearly BEHIND us
                         if (dot < -0.5) continue;
-                        // FIX: when graph data available, skip confirmed parallel-track trains
+                        // when graph data available, skip confirmed parallel-track trains
                         if (hasSufficientTrackData() && other.hasSufficientTrackData()) {
                             if (!isOnSameTrack(other)) continue;
                         } else {
@@ -712,15 +568,13 @@ public class TrainAIController {
                         continue; // handled, skip cone check below
                     }
 
-                    // FIX: if BFS ran and found no obstacle, skip physical scan
-                    // beyond the omni zone. BFS is authoritative on clear track.
+                    // if BFS ran and found no obstacle, skip physical scan
                     if (graphScanRan && obstacleController == null) continue;
 
                     // Beyond omni zone: directional cone
                     if (dot < 0.3) continue; // behind us or far to side
 
-                    // FIX: lateral tolerance reduced 8\u21924 blocks.
-                    // Standard double-track spacing ~4 blocks \u2014 3.5 safely excludes parallels.
+                    // lateral tolerance reduced 8\u21924 blocks.
                     double lateral = Math.abs(dx * headingZ - dz * headingX);
                     if (lateral > 3.5) continue;
 
@@ -744,8 +598,7 @@ public class TrainAIController {
                                 shortId,
                                 closestEmHit.shortId);
                     } else {
-                        // Override BFS only if physical scan found something SIGNIFICANTLY closer.
-                        // Require >4 block improvement to prevent flicker when BFS and phys agree.
+                        // Override BFS only if physical scan found something SIGNIFICANTLY
                         double bfsDist = (obstacleController != null && graphDistanceToObstacle > 0)
                                 ? graphDistanceToObstacle : Double.MAX_VALUE;
                         if (closestEmDist < bfsDist - 4.0 || bfsDist == Double.MAX_VALUE) {
@@ -768,7 +621,6 @@ public class TrainAIController {
         }
 
 // Emergency pre-stop: physical distance safety
-        // Uses PHYSICAL distance, not graph distance. Graph can miscalculate on curves.
         if (obstacleController != null && currentPosition != null
                 && obstacleController.currentPosition != null) {
             double quickDist = distanceBetween(this, obstacleController);
@@ -778,13 +630,13 @@ public class TrainAIController {
 
             if (!safeToPassObstacle) {
                 if (quickDist <= 4.0) {
-                    // IMMEDIATE: overlap or near-overlap → hard stop
+                    // IMMEDIATE: overlap or near-overlap -> hard stop
                     forceStop();
                 } else if (quickDist <= BUFFER_CRITICAL * bufferScale) {
-                    // CRITICAL zone → hard stop
+                    // CRITICAL zone -> hard stop
                     forceStop();
                 } else if (quickDist <= 12.0 && currentSpeed > 0.5) {
-                    // CAUTION zone → limit to 40% max speed
+                    // CAUTION zone -> limit to 40% max speed
                     double cautionSpeed = maxSpeed * 0.4;
                     if (currentSpeed > cautionSpeed) {
                         applySpeedControl(cautionSpeed);
@@ -792,8 +644,6 @@ public class TrainAIController {
                 }
             }
 // Anti-overlap enforcement ()
-            // distanceBetween() now returns edge-to-edge gap. Negative = trains
-            // are physically overlapping! Emergency stop + reverse nudge.
             if (quickDist < 0) {
                 forceStop();
                 if (currentState != TrainState.WAIT_FOR_CLEARANCE) {
@@ -806,9 +656,6 @@ public class TrainAIController {
                             obstacleController.shortId);
                 }
 // Overlap deadlock breaker ()
-                // If we've been overlapping for > 60 ticks (3 seconds), one train
-                // MUST reverse to physically separate. Use UUID tie-break
-                // junior (lower hash) reverses, senior waits.
                 if (currentState == TrainState.WAIT_FOR_CLEARANCE
                         && (currentTick - stateEnteredTick) > 60
                         && RailwayConfig.reverseManeuverEnabled.get()) {
@@ -836,19 +683,12 @@ public class TrainAIController {
             }
         }
 
-        // Step 3b: Scan behind for reverse-path safety
+        // Scan behind for reverse-path safety
         TrainAIController behindTrain = scanBehindForObstacle();
         spaceAvailableBehind = (behindTrain == null);
         // Topology failsafe: if another train's head node is our tail node,
-        // they're directly adjacent behind us on the track. This catches the case
-        // where the heading-dot filter still misses a train at an extreme curve angle.
         
-        // JUNCTION GUARD: At junctions multiple branches share the same node object.
-        // A train on a DIFFERENT branch entering the junction will also have
-        // myLeadingNode2 == our myLeadingNode1, causing a false "train behind" hit.
-        // Only trigger if the other train is also on the SAME track as us
-        // (confirmed by isOnSameTrack), OR if the dot check confirms it is behind
-        // (toOther · heading < 0 = other is in our backward direction).
+        // JUNCTION GUARD: At junctions multiple branches share the same node
         if (spaceAvailableBehind && myLeadingNode1 != null) {
             TrainAIManager nodeMgr = TrainAIManager.getInstance();
             if (nodeMgr != null) {
@@ -858,7 +698,6 @@ public class TrainAIController {
                     if (bypassingTrainId != null && other.trainId.equals(bypassingTrainId))
                         continue;
                     // Same "yielding-to-us" exception as in scanBehindForObstacle
-                    // a stopped train whose blocker is us will move the instant we reverse.
                     if ((other.currentState == TrainState.YIELDING
                             || other.currentState == TrainState.WAIT_FOR_CLEARANCE
                             || other.currentState == TrainState.TRAFFIC_JAM)
@@ -867,12 +706,6 @@ public class TrainAIController {
                     if (other.myLeadingNode2 != myLeadingNode1)
                         continue;
                     // Junction convergence guard
-                    // At a Y-merge, a branch train (Train D) has node2 = JUNCTION_NODE.
-                    // Our train (B, just-past-junction) has node1 = JUNCTION_NODE.
-                    // This causes a false match: D appears to be "behind" B.
-                    // Guard: if our edge and their edge are DIFFERENT, and the shared node
-                    // is a junction (multiple branches possible), use a strict dot threshold
-                    // (-0.5 instead of 0.0) so perpendicular branch trains don't count.
                     boolean differentEdge = myLeadingEdge != null && other.myLeadingEdge != null
                             && myLeadingEdge != other.myLeadingEdge
                             && myTrailingEdge != other.myLeadingEdge; // not directly connected behind us
@@ -882,7 +715,6 @@ public class TrainAIController {
                         double toz = other.currentPosition.getZ() - currentPosition.getZ();
                         double dot = tox * headingX + toz * headingZ;
                         // Use strict threshold for different-edge (convergence) case to avoid
-                        // branch trains at 30-90° angles being counted as "behind".
                         double threshold = differentEdge ? -0.5 : -0.1;
                         actuallyBehind = (dot < threshold);
                     }
@@ -905,23 +737,16 @@ public class TrainAIController {
         }
 
         // SANDWICHED = train close ahead (<= 15 blocks) AND train behind.
-        // If the forward obstacle is far (>15 blocks), the train can still approach
-        // it normally with graduated braking — no need for full JAM lockout.
-        // This prevents false JAM when a distant train on the same route is detected
-        // while a close train is behind us.
         
-        // Exception: if the obstacle ahead is already REVERSING (actively moving away),
-        // don't enter JAM — it will clear in a moment. Entering JAM here would lock
-        // the waiting train forever even though the path is about to open.
+        // Exception: if the obstacle ahead is already REVERSING (actively
         boolean obstacleAlreadyReversing = obstacleController != null
                 && obstacleController.currentState == TrainState.REVERSING;
         boolean sandwiched = obstacleDetected && !spaceAvailableBehind && forwardDist <= 15.0
                 && !obstacleAlreadyReversing;
 
-        // Step 4: State-specific decision
+        // State-specific decision
         if (currentState == TrainState.REVERSING) {
-            // Dedicated reverse handler — uses its own heading-based scan for reverse-path
-            // safety (graphWalkScan uses schedule-forward edge, wrong during reversal).
+            // Dedicated reverse handler - uses its own heading-based scan for
             handleReversing(currentTick);
         } else if (!obstacleDetected && graphJunctionNotEnoughSpace
                 && currentState != TrainState.WAIT_FOR_CLEARANCE
@@ -934,10 +759,9 @@ public class TrainAIController {
             int myJuncPriVal = juncReg.getEffectivePriority(this.trainId).value;
 
             if (myJuncPriVal >= 3) {
-                // Priority 3+ trains don't yield at junctions — lower trains clear the way.
-                // If someone is physically still there, obstacleDetected handles it below.
+                // Priority 3+ trains don't yield at junctions - lower trains clear the
             } else {
-                // Normal priority — kinematic stop before the junction, then yield
+                // Normal priority - kinematic stop before the junction, then yield
                 if (currentSpeed < 0.05 || juncDist < 3) {
                     forceStop();
                 } else {
@@ -956,15 +780,13 @@ public class TrainAIController {
                 transitionTo(TrainState.YIELDING, currentTick, "junction_entry_blocked");
             }
         } else if (sandwiched) {
-            // TRAFFIC JAM — train in front AND behind, just wait
+            // TRAFFIC JAM - train in front AND behind, just wait
             forceStop();
             transitionTo(TrainState.TRAFFIC_JAM, currentTick,
                     "jam_front_and_behind");
         } else if (obstacleDetected) {
             double dist = distanceBetween(this, obstacleController);
 // Use the SMALLER of physical and graph distance (most conservative).
-            // Old code overwrote physical with graph — graph can be WRONG on curves,
-            // causing trains to think obstacle is far when it's actually close → collision.
             if (graphScanActive && graphDistanceToObstacle > 0) {
                 dist = Math.min(dist, graphDistanceToObstacle);
             }
@@ -988,10 +810,7 @@ public class TrainAIController {
             boolean obsHasToken = prChkMgr != null && equal && prChkMgr.hasPriority(obstacleController.trainId, currentTick);
             boolean weHaveToken = prChkMgr != null && equal && prChkMgr.hasPriority(this.trainId, currentTick);
 
-            // On a straight single track, priority doesn't help — can't pass through the train ahead.
-            // Priority only matters at junctions/crossings where one train must clear the way.
-            // We also treat it as a junction if we hold a reservation (we got right-of-way,
-            // any obstacle we detect here should be yielding to us, not the other way around).
+            // On a straight single track, priority doesn't help - can't pass
             boolean atJunction = graphJunctionNotEnoughSpace || graphHitIsHeadOn
                     || lastReservedJunctionKey != -1;
             boolean tailgating = !atJunction && obstacleController.direction == this.direction && !graphHitIsDeparting;
@@ -1009,7 +828,7 @@ public class TrainAIController {
 
             if (effectiveWin) {
                 if (tailgating) {
-                    // Same track, same direction — follow normally regardless of priority
+                    // Same track, same direction - follow normally regardless of priority
                     handleObstacleDetected(dist, obstacleController, currentTick);
                 } else {
                     // We have right-of-way at this junction/crossing.
@@ -1019,7 +838,7 @@ public class TrainAIController {
                         graphHitIsDeparting = true;
                         handleObstacleDetected(dist, obstacleController, currentTick);
                     } else {
-                        // Winner passes without stopping — restore cruising if previously waiting
+                        // Winner passes without stopping - restore cruising if previously
                         if (currentState != TrainState.CRUISING) {
                             restoreThrottle();
                             wakeCreateNavigation();
@@ -1036,14 +855,14 @@ public class TrainAIController {
             } else if (effectiveLoss) {
                 numReg.incrementAging(this.trainId);
                 if (tailgating) {
-                    // Higher-priority train ahead on same track — follow it normally
+                    // Higher-priority train ahead on same track - follow it normally
                     handleObstacleDetected(dist, obstacleController, currentTick);
                 } else if (currentState != TrainState.YIELDING && currentState != TrainState.WAIT_FOR_CLEARANCE) {
                     smoothStop();
                     transitionTo(TrainState.YIELDING, currentTick, "yield_to_" + obstacleController.shortId);
                     this.junctionYieldingToId = obstacleController.trainId;
                     this.junctionYieldingSince = currentTick;
-                    // Invisibility: grant the winner bypass ignore so it crosses without stopping
+                    // Invisibility: grant the winner bypass ignore so it crosses without
                     int invisTicks = Math.min(300, 100 + Math.abs(delta) * 24);
                     if (prChkMgr != null) {
                         TrainAIController hiCtrl = prChkMgr.getController(obstacleController.trainId);
@@ -1066,17 +885,13 @@ public class TrainAIController {
             handleNoObstacle(currentTick);
         }
 
-        // Step 5: Escalation logic for stuck trains
+        // Escalation logic for stuck trains
         if (currentState == TrainState.TRAFFIC_JAM) {
             totalWaitTicks++;
             forceStop();
             long maxYield = RailwayConfig.maxYieldTicks.get();
 
 // Fast priority escalation (120 ticks = 6 s)
-            // When two jammed trains share the same obstacle (converging junction, head-on
-            // via different branches), only the SENIOR train (higher hashCode) tries a
-            // smart reroute. The junior waits. Prevents both from spinning trySmartReroute
-            // simultaneously and wasting the junction slot.
             if (totalWaitTicks > 120 && obstacleTrainId != null) {
                 TrainAIManager mgrJ = TrainAIManager.getInstance();
                 TrainAIController oppJ = mgrJ != null ? mgrJ.getController(obstacleTrainId) : null;
@@ -1095,9 +910,7 @@ public class TrainAIController {
             }
 
             if (totalWaitTicks > maxYield) {
-                // JAM escalation — after maxYieldTicks the jam is not self-clearing.
-                // If space behind has opened, de-escalate to YIELDING so this train
-                // can then escalate to REVERSING and break the chain.
+                // JAM escalation - after maxYieldTicks the jam is not self-clearing.
                 if (spaceAvailableBehind && RailwayConfig.reverseManeuverEnabled.get()) {
                     CreateRailwayMod.aiLog(
                             "[AI] Train {} JAM escalating to YIELDING (space behind clear after {}t)",
@@ -1106,44 +919,31 @@ public class TrainAIController {
                     transitionTo(TrainState.YIELDING, currentTick, "jam_deescalate_space_behind");
                 } else if (totalWaitTicks > maxYield * 2 && RailwayConfig.reverseManeuverEnabled.get()) {
                     // Forced de-escalation: both sides still blocked after 2× maxYield.
-                    // Force into YIELDING regardless of spaceAvailableBehind — the
-                    // YIELDING priority logic will decide who reverses. Without this,
-                    // a two-train converging JAM at a junction waits forever because
-                    // neither train ever gets spaceAvailableBehind=true.
                     CreateRailwayMod.aiLog("[AI] Train {} JAM FORCE de-escalate ({}t > maxYield*2)",
                             shortId, totalWaitTicks);
                     totalWaitTicks = 0;
                     transitionTo(TrainState.YIELDING, currentTick, "jam_force_deescalate");
                 } else {
-                    // Still blocked both sides — try smart reroute
+                    // Still blocked both sides - try smart reroute
                     trySmartJunctionReroute(currentTick);
                 }
             }
         } else if (currentState == TrainState.WAIT_FOR_CLEARANCE) {
-            // Buffer lockout — keep the train fully stopped to prevent hitbox collision.
-            // No escalation to reverse; the obstacle must move away first.
+            // Buffer lockout - keep the train fully stopped to prevent hitbox
             totalWaitTicks++;
             forceStop();
             // Only attempt reroute after extended wait (120 ticks = 6s) to avoid
-            // constantly cancelling Create's navigation while in WFC
             if (totalWaitTicks > 120) {
                 trySmartJunctionReroute(currentTick);
             }
         } else if (currentState == TrainState.YIELDING) {
             totalWaitTicks++;
             // Smart junction reroute: attempt before escalating to reverse.
-            // This lets Create re-pathfind via a free adjacent edge at the junction.
             trySmartJunctionReroute(currentTick);
             long maxYield = RailwayConfig.maxYieldTicks.get();
             boolean reverseEnabled = RailwayConfig.reverseManeuverEnabled.get();
 
 // Head-on fast resolution (30 ticks = 1.5 sec)
-            // When the BFS scanner confirmed a genuine head-on encounter
-            // (graphHitIsHeadOn),
-            // resolve it 4× faster than the generic 120-tick path.
-            // Deterministic tie-break: higher hashCode = “senior” (waits); lower = “junior”
-            // (reverses).
-            // Falls through to 120-tick block for non-head-on mutual jams.
             boolean dirResolved = false;
             if (totalWaitTicks > 30 && reverseEnabled && obstacleTrainId != null && graphHitIsHeadOn) {
                 TrainAIManager mgrDir = TrainAIManager.getInstance();
@@ -1183,25 +983,9 @@ public class TrainAIController {
             }
 
 // Fast deadlock resolution (120 ticks = 6 sec)
-            // When two trains are mutually stuck at a curve/junction (both YIELDING or
-            // WFC),
-            // use UUID hashCode as a deterministic priority
-            // Higher hashCode → "senior" → stays stopped and waits
-            // Lower hashCode → "junior" → reverses to clear the junction
-            // Tie-break on hashCode equality: use UUID compareTo (always distinct).
-            // This fires 2.5× faster than maxYieldTicks (300), resolving most deadlocks
-            // in 6 seconds instead of 15.
-            // Also fires when obstacle is CRUISING but speed≈0 (stuck train — rear train
-            // must be the one to reverse/reroute since the front train won't move on its
-            // own).
-// Junction entry blocked: suppress REVERSING escalation
-            // If we are stopped because of a junction (not a train-train deadlock),
-            // inhibit all reverse logic. Junction congestion resolves on its own.
-            // Timer fires after 10 s (200 t) of continuous blocking.
             if (junctionEntryBlocked) {
                 if (!graphJunctionNotEnoughSpace) {
-                    // Junction is now clear — reset flag and fall through to normal
-                    // handleNoObstacle / CRUISING transition logic
+                    // Junction is now clear - reset flag and fall through to normal
                     junctionEntryBlocked = false;
                     junctionEntryBlockedSince = -1;
                     junctionYieldingToId = null;
@@ -1209,7 +993,6 @@ public class TrainAIController {
                     // fall through: handleNoObstacle will transition to CRUISING
                 } else {
                     // Still blocked: hold position, but do NOT reset the start timer
-// timeout 40 ticks (2s) — matches reservation expiry
                     boolean juncTimedOut = junctionEntryBlockedSince >= 0
                             && (currentTick - junctionEntryBlockedSince) > 40;
                     if (!juncTimedOut) {
@@ -1246,10 +1029,10 @@ public class TrainAIController {
                             ? myHash > oppHash
                             : trainId.compareTo(obstacleTrainId) > 0;
                     if (isSenior) {
-                        // Senior — stay stopped, let the junior clear first
+                        // Senior - stay stopped, let the junior clear first
                         forceStop();
                     } else if (spaceAvailableBehind) {
-                        // Junior — reverse to unblock the junction
+                        // Junior - reverse to unblock the junction
                         CreateRailwayMod.aiLog(
                                 "[AI] Train {} priority-reverse (junior vs {}, wait={}t)",
                                 shortId,
@@ -1269,17 +1052,11 @@ public class TrainAIController {
             }
 
 // Standard reverse escalation (maxYieldTicks, default 300)
-            // Only reverse if this is the LAST train (nothing behind)
             
             // Before reverse, check if we have space behind.
-            // If space is available, start the reverse-escape maneuver.
             if (!dirResolved && totalWaitTicks > maxYield && reverseEnabled && spaceAvailableBehind) {
 
                 // Head-on deadlock tie-breaker: when two trains face each other and BOTH
-                // want to reverse simultaneously, only the lower-UUID train actually reverses.
-                // The higher-UUID train defers (resets partial wait), giving the lower-UUID
-                // train time to clear. Without this, both reverse equal distances, return,
-                // and re-collide forever.
                 if (graphHitIsHeadOn && obstacleTrainId != null) {
                     TrainAIManager mgrTB = TrainAIManager.getInstance();
                     TrainAIController opp = mgrTB != null ? mgrTB.getController(obstacleTrainId) : null;
@@ -1287,7 +1064,7 @@ public class TrainAIController {
                             || opp.getCurrentState() == TrainState.WAIT_FOR_CLEARANCE
                             || opp.getCurrentState() == TrainState.REVERSING);
                     if (oppStillConflicting && trainId.compareTo(obstacleTrainId) > 0) {
-                        // We are the "higher UUID" — defer and let the other train reverse first
+                        // We are the "higher UUID" - defer and let the other train reverse first
                         totalWaitTicks = maxYield / 2;
                         return;
                     }
@@ -1295,12 +1072,10 @@ public class TrainAIController {
                 reversingStartPosition = currentPosition;
                 reversingStartTick = currentTick;
                 // Save the blocked edge so after reverse we can immediately re-yield
-                // if the obstacle is still on that exact rail segment.
                 blockedEdge = myLeadingEdge;
                 blockedByTrainId = obstacleTrainId;
                 avoidanceUntilTick = currentTick + AVOIDANCE_TICKS;
                 // transitionTo needs obstacleTrainId to activate bypass-ignore mode,
-                // so we must NOT clear it before the transition call
                 transitionTo(TrainState.REVERSING, currentTick, "last_in_jam_reversing");
                 obstaclePosition = null;
                 obstacleTrainId = null;
@@ -1317,16 +1092,12 @@ public class TrainAIController {
             }
         }
 
-        // Step 7: Soft-resume ramp + curve-exit merge cap.
-        // The resume ramp runs after ALL state handling to smoothly re-accelerate.
-        // The curve-exit cap limits speed for CURVE_MERGE_TICKS after leaving a curve
-        // so that main-line trains have time to detect and brake for us.
-        // Set real curveExitTick when we first see the sentinel value (Long.MAX_VALUE).
+        // Soft-resume ramp + curve-exit merge cap.
         if (curveExitTick == Long.MAX_VALUE) {
             curveExitTick = currentTick;
         }
         applyResumeRamp(currentTick);
-        // Curve-exit merge speed cap (lower priority than forceStop, but applied last)
+        // Curve-exit merge speed cap (lower priority than forceStop, but
         if (curveExitTick > 0 && curveExitTick != Long.MAX_VALUE) {
             long elapsed = currentTick - curveExitTick;
             if (elapsed < CURVE_MERGE_TICKS && currentState == TrainState.CRUISING) {
@@ -1354,22 +1125,8 @@ public class TrainAIController {
 
 
 // Ecosystem tick (FLOW_FOLLOWER + emergency follow-brake)
-    // Runs in parallel with old state machine. Adds new behaviours only.
 
-    /**
-     * Ecosystem tick — добавляет два новых поведения без конфликта со старым FSM
-     *
-     *   1. FLOW_FOLLOWER: если впереди попутный поезд (AI или игрок) — едем за ним
-     *      плавно вместо полного останова (старый YIELDING).
-     *
-     *   2. EMERGENCY_FOLLOW_BRAKE: если лидер-игрок резко тормозит — немедленно
-     *      снижаем скорость (за один тик, не ждём следующего цикла старого кода).
-     *
-     * ВАЖНО: fsmV2.tick() НЕ вызывается здесь — состояния нового FSM вызывают
-     * ctx.selfHandle.forceStop/setSpeed() внутри tick(), что конфликтует со старым
-     * кодом. Вместо этого мы только читаем ObstacleProfile и применяем результат
-     * через старый applySpeedControl() для полной совместимости.
-     */
+    // Ecosystem tick - добавляет два новых поведения без конфликта со
     private void tickEcosystemV2(ServerLevel level, long currentTick) {
         // Пропускаем если AI выключен или поезд в конфликтующих состояниях
         if (!aiEnabled || playerControlled) {
@@ -1385,7 +1142,7 @@ public class TrainAIController {
             return;
         }
 
-        // Стагерированный скан — 3 фазы по hashCode (не 4!)
+        // Стагерированный скан - 3 фазы по hashCode (не 4!)
         int scanPhase = Math.floorMod(trainId.hashCode(), 3);
         boolean shouldScan = ((currentTick % 3) == scanPhase);
 
@@ -1408,13 +1165,11 @@ public class TrainAIController {
         ctxV2.selfHandle = eco.getAiHandle(trainId);
         if (ctxV2.selfHandle == null) return;
 
-        // Заполнить приоритет нашего поезда (используется в AnalyzingObstacleState и YieldingState)
+        // Заполнить приоритет нашего поезда (используется в
         ctxV2.selfPriority = com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry
                 .getInstance().getEffectivePriority(trainId);
 
-// 2. PerceptionEngine скан — кэширование профиля
-        // На scan-тике обновляем кэш; на промежуточных — восстанавливаем.
-        // Профиль живёт 3 тика без мигания ON/OFF.
+// 2. PerceptionEngine скан - кэширование профиля
         if (shouldScan) {
             try {
                 ObstacleProfile profile = perceptionV2.scan(
@@ -1432,23 +1187,19 @@ public class TrainAIController {
                 return;
             }
         } else {
-            // Non-scan tick: restore cached profile (may be null on first tick — OK)
+            // Non-scan tick: restore cached profile (may be null on first tick - OK)
             ctxV2.obstacleProfile = cachedObstacleProfile;
         }
 
         ObstacleProfile obs = ctxV2.obstacleProfile;
         if (obs == null) {
-            // Нет профиля и нет кэша (первый тик) — безопасный выход
+            // Нет профиля и нет кэша (первый тик) - безопасный выход
             InFlowFollower = false;
             FlowTargetSpeed = 0;
             return;
         }
 
 // 3. FLOW_FOLLOWER
-        // Условие: препятствие является кандидатом на following (isDeparting,
-        // дистанция в нужном диапазоне, скорости сопоставимы).
-        // Применяем ТОЛЬКО когда старый код был бы в CRUISING или YIELDING
-        // (не WFC, не REVERSING — они уже перехвачены выше).
         if (obs.isFlowCandidate
                 && (currentState == TrainState.CRUISING
                     || currentState == TrainState.ANALYZING_OBSTACLE
@@ -1459,16 +1210,15 @@ public class TrainAIController {
             double leaderSpeed = obs.flowTargetSpeed;
             if (leaderSpeed < 0) leaderSpeed = 0;
 
-            // Плавный lerp α=0.15 — не прыгаем резко
+            // Плавный lerp α=0.15 - не прыгаем резко
             double lerpSpeed = currentSpeed + (leaderSpeed - currentSpeed) * 0.15;
             lerpSpeed = Math.max(0, Math.min(maxSpeed, lerpSpeed));
             FlowTargetSpeed = lerpSpeed;
 
-            // Применяем через старый метод — совместимо с throttle/targetSpeed
+            // Применяем через старый метод - совместимо с throttle/targetSpeed
             applySpeedControl(lerpSpeed);
 
-            // Если старый код перешёл в YIELDING — отпустить его,
-            // мы уже управляем скоростью через FLOW_FOLLOWER
+            // Если старый код перешёл в YIELDING - отпустить его,
             if (currentState == TrainState.YIELDING) {
                 forceRelease(currentTick, "_flow_follower");
             }
@@ -1488,8 +1238,6 @@ public class TrainAIController {
         }
 
 // 4. EMERGENCY_FOLLOW_BRAKE (только когда лидер резко тормозит)
-        // Работает независимо от FLOW_FOLLOWER — даже в обычном CRUISING,
-        // если впереди поезд игрока, который внезапно тормозит.
         if (obs.hasObstacle() && (obs.isFlowCandidate || obs.isDeparting)) {
             SafetyManager safety = fsmV2.getSafetyManager();
             SafetyManager.SafetyResult verdict = safety.evaluate(ctxV2, currentSpeed);
@@ -1497,7 +1245,7 @@ public class TrainAIController {
                 double emergencySpeed = Math.max(0, verdict.maxAllowedSpeed);
                 if (emergencySpeed < Math.abs(currentSpeed)) {
                     double signedEmergencySpeed = Math.copySign(emergencySpeed, currentSpeed);
-                    // Применяем через старый applySpeedControl — нет конфликта
+                    // Применяем через старый applySpeedControl - нет конфликта
                     applySpeedControl(signedEmergencySpeed);
                     CreateRailwayMod.aiDebug(
                             "[EcoV2] {} EMERGENCY_BRAKE → {:.2f}b/t (leader decel)",
@@ -1506,7 +1254,7 @@ public class TrainAIController {
                 }
             }
         } else {
-            // Лидер сменился или нет лидера — сбрасываем историю скоростей
+            // Лидер сменился или нет лидера - сбрасываем историю скоростей
             fsmV2.getSafetyManager().resetLeaderTracking();
         }
     }
@@ -1535,10 +1283,6 @@ public class TrainAIController {
             }
 
 // MaxSpeed watermark
-            // Create's targetSpeed goes to 0 when stopping (Navigation.java:278).
-            // Using it as maxSpeed breaks ALL braking distance calculations.
-            // Instead: track the highest speed ever observed (watermark).
-            // Also read throttle for better proportional control.
             if (currentSpeed > maxSpeedWatermark) {
                 maxSpeedWatermark = currentSpeed;
             }
@@ -1574,9 +1318,6 @@ public class TrainAIController {
                     }
 
 // Read Create's signal state
-                    // Navigation.waitingForSignal (Pair<UUID, Boolean>) — non-null = red signal ahead
-                    // Navigation.distanceToSignal — how far to the signal
-                    // If Create is waiting for a signal, our AI should NOT override its stop.
                     if (navWaitingForSignalField == null) {
                         navWaitingForSignalField = findField(nav.getClass(), "waitingForSignal");
                         navDistToSignalField = findField(nav.getClass(), "distanceToSignal");
@@ -1604,8 +1345,6 @@ public class TrainAIController {
             }
 
 // Read TravellingPoint.blocked
-            // blocked = true means the train hit end of track.
-            // Create zeros speed and cancels nav. AI should not fight this.
             createBlocked = false;
             if (carriagesField != null) {
                 try {
@@ -1614,7 +1353,7 @@ public class TrainAIController {
                         java.util.List<?> carriages = (java.util.List<?>) carriagesList;
                         if (!carriages.isEmpty()) {
                             Object firstCarriage = carriages.get(0);
-                            // Carriage.getLeadingPoint() → TravellingPoint
+                            // Carriage.getLeadingPoint() -> TravellingPoint
                             try {
                                 java.lang.reflect.Method getLP = findMethod(firstCarriage.getClass(), "getLeadingPoint");
                                 Object leadTP = getLP.invoke(firstCarriage);
@@ -1631,7 +1370,6 @@ public class TrainAIController {
             }
 
 // Read stress array
-            // If max(stress) > 2.0, train is under strain → reduce speed to prevent derail.
             if (stressField != null) {
                 try {
                     Object stressObj = stressField.get(createTrainRef);
@@ -1664,9 +1402,6 @@ public class TrainAIController {
                 this.carriageCount = carriages != null ? carriages.size() : 1;
 
 // Precise train length via getTotalLength() ()
-                // Create's Train.getTotalLength() accounts for bogeySpacing,
-                // carriageSpacing, and wheelPointSpacing — much more accurate
-                // than our old carriageCount*6 estimate.
                 if (getTotalLengthMethod == null && createTrainRef != null) {
                     getTotalLengthMethod = findMethod(createTrainRef.getClass(), "getTotalLength");
                 }
@@ -1714,8 +1449,6 @@ public class TrainAIController {
             readTrackGraphData();
 
 // Register in train registries ()
-            // Both registries auto-filter: StoppedTrainRegistry keeps stopped/crashed,
-            // MovingTrainRegistry keeps moving. Together they cover ALL trains.
             long gameTick = lastKnownLevel != null ? lastKnownLevel.getGameTime() : 0;
             StoppedTrainRegistry.getInstance().update(
                     trainId, currentSpeed, precisePosition, currentPosition,
@@ -1730,7 +1463,7 @@ public class TrainAIController {
         }
     }
 
-    /** Recompute normalized heading unit vector from position delta. */
+    // Recompute normalized heading unit vector from position delta.
     private void updateHeading() {
         boolean movedThisTick = false;
 
@@ -1761,15 +1494,8 @@ public class TrainAIController {
         }
 
 // Curve tangent correction ()
-        // On curved edges, position-delta heading gives a CHORD direction that diverges
-        // from the actual track tangent. This causes the beam scanner to "cut across"
-        // the inside of the curve and falsely detect trains on adjacent parallel tracks,
-        // or miss trains on the same track that have rounded the bend.
         
-        // FIX: apply correction ALWAYS when on a curve, not just when moving.
-        // This ensures stopped trains on curves still have correct heading for
-        // obstacle detection. Previously, a stopped train on a curve kept its last
-        // movement heading which could be a stale chord direction.
+        // apply correction ALWAYS when on a curve, not just when moving.
         if (myLeadingEdge != null && myLeadingNode2 != null) {
             boolean isCurve = false;
             if (isTurnMethod != null) {
@@ -1805,21 +1531,15 @@ public class TrainAIController {
             }
         }
 
-        // If heading is still unknown but train has a direction flag, use ±Z as default
+        // If heading is still unknown but train has a direction flag, use ±Z as
         if (headingX == 0 && headingZ == 0) {
             this.headingZ = direction ? 1.0 : -1.0;
             this.headingFromMovement = false;
         }
-        // When stopped on STRAIGHT track, KEEP the last movement-based heading so the
-        // directional filter stays active. This prevents false detections of trains on
-        // other tracks. Only trains that have NEVER moved remain omnidirectional.
+        // When stopped on STRAIGHT track, KEEP the last movement-based heading
     }
 
-    /**
-     * Calculates the exact center of curvature (Xc, Zc) and the true tangential heading
-     * vector along the rail curve at the train's position.
-     * Guaranteed to never cut corners or diverge into parallel tracks.
-     */
+    // Calculates the exact center of curvature (Xc, Zc) and the true
     private double[] calculateCurveTangent(Vec3 trainPos, double[] n1xz, double[] n2xz, Object edge) {
         if (trainPos == null || n1xz == null || n2xz == null) return null;
         double x1 = n1xz[0] + 0.5, z1 = n1xz[1] + 0.5; // Node1 (curve start)
@@ -1853,7 +1573,7 @@ public class TrainAIController {
             } catch (Exception ignored) {}
         }
 
-        // Fallback: use current train position as the 3rd point if it's not at the very ends
+        // Fallback: use current train position as the 3rd point if it's not at
         if (!hasMid) {
             double d1 = (trainPos.x - x1) * (trainPos.x - x1) + (trainPos.z - z1) * (trainPos.z - z1);
             double d3 = (trainPos.x - x3) * (trainPos.x - x3) + (trainPos.z - z3) * (trainPos.z - z3);
@@ -1898,10 +1618,7 @@ public class TrainAIController {
         return new double[] { tanX, tanZ, centerX, centerZ, rLen };
     }
 
-    /**
-     * : Update train registries without running full AI logic.
-     * Called from early-exit guards so other trains can still detect us.
-     */
+    // : Update train registries without running full AI logic.
     private void updateRegistries(long currentTick) {
         long gameTick = lastKnownLevel != null ? lastKnownLevel.getGameTime() : currentTick;
         StoppedTrainRegistry.getInstance().update(
@@ -1912,13 +1629,7 @@ public class TrainAIController {
                 trainLength, headingX, headingZ, derailed, gameTick, myGraph);
     }
 
-    /**
-     * Read track-graph data from Create's Train object
-     * - Train.graph (TrackGraph) — for graph identity comparison
-     * - Train.occupiedSignalBlocks (Map<UUID, UUID>) — signal block group IDs
-     * - TravellingPoint.edge from leading/trailing points — for direct edge
-     * comparison
-     */
+    // Read track-graph data from Create's Train object
     private void readTrackGraphData() {
         myOccupiedSignalGroups.clear();
         myLeadingEdge = null;
@@ -1950,19 +1661,16 @@ public class TrainAIController {
             if (carriagesField != null) {
                 List<?> carriages = (List<?>) carriagesField.get(createTrainRef);
                 if (carriages != null && !carriages.isEmpty()) {
-                    // First carriage → full TravellingPoint data (edge, node1, node2, position)
+                    // First carriage -> full TravellingPoint data (edge, node1, node2
                     Object firstCarriage = carriages.get(0);
                     extractLeadingPointData(firstCarriage);
-                    // Last carriage → getTrailingPoint() → .edge
+                    // Last carriage -> getTrailingPoint() -> .edge
                     Object lastCarriage = carriages.get(carriages.size() - 1);
                     myTrailingEdge = extractEdge(lastCarriage, "getTrailingPoint");
                 }
             }
 
             // Fallback: restore last-known edge/node data for stopped trains.
-            // When Create stops updating TravellingPoint (train is stationary),
-            // the edge/node fields become null. BFS scanner then fails entirely
-            // on curves, causing other trains to not see the stopped train.
             if (myLeadingEdge == null && myLastLeadingEdge != null) {
                 myLeadingEdge = myLastLeadingEdge;
                 myLeadingEdgePos = myLastLeadingEdgePos;
@@ -1975,8 +1683,6 @@ public class TrainAIController {
             }
 
 // Pre-compute reverse edge for global scan maps.
-            // The reverse of our forward edge (node1→node2) is the edge (node2→node1).
-            // Used by TrainAIManager.buildScanMaps() to populate reverseEdgeMap in O(1).
             myReverseLeadingEdge = null;
             if (myLeadingNode1 != null && myLeadingNode2 != null && myLeadingEdge != null) {
                 initGraphWalkReflection(); // ensure getConnectionsFromMethod is ready
@@ -1988,18 +1694,15 @@ public class TrainAIController {
         } catch (Exception e) {
             CreateRailwayMod.LOGGER.error("Reflection/Runtime error in TrainAIController: ", e);
         }
-        // Update the beam width based on whether our leading edge is a curve or straight
+        // Update the beam width based on whether our leading edge is a curve or
         updateBeamTolerance();
         // Build route next-hop map for BFS side-track filtering
         updateRouteNextHop();
-        // Layer 1: Update RNSA Physical TrainFootprint
+        // Update RNSA Physical TrainFootprint
         updateRNSAFootprint();
     }
 
-    /**
-     * RNSA Layer 1: Construct multi-edge TrainFootprint from Create's carriage bogeys.
-     * Accurately tracks where the train's head, body, and tail are situated along the rail graph.
-     */
+    // RNSA Layer 1: Construct multi-edge TrainFootprint from Create's
     private void updateRNSAFootprint() {
         if (createTrainRef == null || carriagesField == null) return;
         try {
@@ -2053,11 +1756,7 @@ public class TrainAIController {
         } catch (Exception ignored) {}
     }
 
-    /**
-     * Dynamically set currentBeamTolerance based on TrackEdge.isTurn()
-     * - Straight track → 1.1 blocks (tight, only our rail center)
-     * - Curved track → 2.5 blocks (wider, parallel tracks can converge on bends)
-     */
+    // Dynamically set currentBeamTolerance based on TrackEdge.isTurn()
     private void updateBeamTolerance() {
         if (myLeadingEdge == null) {
             currentBeamTolerance = BEAM_LATERAL_TOLERANCE;
@@ -2073,8 +1772,6 @@ public class TrainAIController {
             boolean isCurve = Boolean.TRUE.equals(isTurnMethod.invoke(myLeadingEdge));
             currentBeamTolerance = isCurve ? BEAM_LATERAL_TOLERANCE_CURVE : BEAM_LATERAL_TOLERANCE;
 // Curve-exit lane merge detection
-            // When we leave a curved edge and reach a straight one, flag it so
-            // tick() can apply a brief speed cap, giving main-line trains time to see us.
             if (wasOnCurvedEdge && !isCurve && curveExitTick < 0) {
                 curveExitTick = Long.MAX_VALUE; // will be set to real tick in tick()
             }
@@ -2084,10 +1781,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Extract TravellingPoint.edge from a Carriage via the named method
-     * (getLeadingPoint/getTrailingPoint).
-     */
+    // Extract TravellingPoint.edge from a Carriage via the named method
     private Object extractEdge(Object carriage, String pointMethodName) {
         try {
             Method getPoint = findMethod(carriage.getClass(), pointMethodName);
@@ -2105,14 +1799,7 @@ public class TrainAIController {
         return null;
     }
 
-    /**
-     * Get the XZ world-position of a Create TrackNode.
-     * TrackNode.getLocation() returns a TrackNodeLocation which extends BlockPos
-     * (extends Vec3i).
-     * : Returns reusable nodeCoordBuf [X, Z] — NO allocation.
-     * Caller must use the values before the next getNodeXZ/getNodeXYZ call.
-     * Returns null on any reflection failure.
-     */
+    // Get the XZ world-position of a Create TrackNode.
     private double[] getNodeXZ(Object node) {
         if (node == null)
             return null;
@@ -2132,12 +1819,7 @@ public class TrainAIController {
         return null;
     }
 
-    /**
-     * Get node location as {X, Y, Z} for 3D junction keys.
-     * : Returns reusable nodeCoordBuf — NO allocation.
-     * Caller must use the values before the next getNodeXZ/getNodeXYZ call.
-     * Returns null on any reflection failure.
-     */
+    // Get node location as {X, Y, Z} for 3D junction keys.
     private double[] getNodeXYZ(Object node) {
         if (node == null)
             return null;
@@ -2158,10 +1840,7 @@ public class TrainAIController {
         return null;
     }
 
-    /**
-     * Extract full TravellingPoint data from the leading carriage
-     * edge, node1, node2, position. Used for graph-walk scanner.
-     */
+    // Extract full TravellingPoint data from the leading carriage
     private void extractLeadingPointData(Object carriage) {
         myLeadingEdge = null;
         myLeadingNode1 = null;
@@ -2194,8 +1873,7 @@ public class TrainAIController {
         } catch (Exception ignored) {
         }
 
-        // Persist non-null data so same-track detection still works after Create clears
-        // TravellingPoint.
+        // Persist non-null data so same-track detection still works after
         if (myLeadingEdge != null) {
             myLastLeadingEdge = myLeadingEdge;
             myLastLeadingEdgePos = myLeadingEdgePos;
@@ -2219,9 +1897,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Extract world position from a Create Carriage object.
-     */
+    // Extract world position from a Create Carriage object.
     private BlockPos extractPositionFromCarriage(Object carriage, ServerLevel level) {
         try {
             Method anyAvailableEntity = findMethod(carriage.getClass(), "anyAvailableEntity");
@@ -2258,7 +1934,7 @@ public class TrainAIController {
             CreateRailwayMod.LOGGER.error("Reflection/Runtime error in TrainAIController: ", e);
         }
 
-// Approach 2: bogeys → CarriageBogey.getAnchorPosition() → Vec3
+// Approach 2: bogeys -> CarriageBogey.getAnchorPosition() -> Vec3
         try {
             Field bogeysField = findField(carriage.getClass(), "bogeys");
             if (bogeysField != null) {
@@ -2291,19 +1967,7 @@ public class TrainAIController {
 
 // Obstacle Detection
 
-    /**
-     * TrackGraph-based forward scanner.
-     *
-     * Detection strategy (from Create's own collision approach)
-     * 1. PRIMARY: Compare occupiedSignalBlocks group UUIDs between trains.
-     * If two trains share a signal block group, they're on the same track segment.
-     * 2. SECONDARY: Compare TravellingPoint.edge (object identity) — trains on
-     * the same TrackEdge are definitely on the same rail.
-     * 3. FALLBACK: Very narrow 1.1-block beam along heading for unsignalled track
-     * or when TrackGraph data is unavailable.
-     *
-     * Trains with TRAFFIC_JAM status on a DIFFERENT track are always ignored.
-     */
+    // TrackGraph-based forward scanner.
     private TrainAIController scanForObstacleController(ServerLevel level) {
         if (currentPosition == null)
             return null;
@@ -2326,16 +1990,9 @@ public class TrainAIController {
         double range = Math.max(baseRange, stoppingDist + reactionDist + 15.0);
 
 // PRIMARY: Graph-walk scanner (topology-aware, curve-proof)
-        // Walks forward along connected TrackEdges instead of casting a 3D beam.
-        // Immune to curve geometry — follows actual rail connectivity.
         TrainAIController graphHit = graphWalkScan(range);
         if (graphHit != null) {
 // Vector filter: departing train
-            // The obstacle is ahead and moving away from us faster than we travel.
-            // SAFETY: only skip braking when the gap is large enough to be truly safe.
-            // If the departing train suddenly brakes on a curve, closing speed spikes and
-            // we can go from "safe" to collision in 1-2 ticks. So always brake within
-            // BUFFER_CLEARANCE (7 blocks) regardless of relative speed.
             if (graphHitIsDeparting && graphDistanceToObstacle > BUFFER_CLEARANCE * bufferScale) {
                 CreateRailwayMod.aiDebug(
                         "[AI] Train {} sees departing train {} (dist={}) — skipping brake",
@@ -2344,22 +2001,15 @@ public class TrainAIController {
                         (int) graphDistanceToObstacle);
                 return null;
             }
-            // Departing but within BUFFER_CLEARANCE — treat as normal obstacle
+            // Departing but within BUFFER_CLEARANCE - treat as normal obstacle
             if (graphHitIsDeparting)
                 graphHitIsDeparting = false;
             this.obstaclePosition = graphHit.currentPosition;
             this.obstacleTrainId = graphHit.trainId;
 
 // Proactive detour
-            // BFS found an obstacle on the primary route AND a free alternate branch.
-            // Cancel navigation so Create re-pathfinds through the free route.
             
             // Backoff (): if the train doesn't move after the cancel (Create failed
-            // to route via the branch — e.g. it's too short or leads to a wrong
-            // destination),
-            // the cooldown doubles each retry: 200 → 400 → 800 ticks.
-            // After 3 failed retries the detour is abandoned and normal graduated braking
-            // takes over, letting the YIELDING → REVERSING escalation chain handle it.
             if (graphFoundFreeDetour && graphDistanceToObstacle > 30.0 && currentPosition != null) {
                 // Reset retry counter if the train has actually moved since last attempt
                 if (proactiveDetourPos != null
@@ -2370,7 +2020,7 @@ public class TrainAIController {
                 boolean cooldownMet = proactiveDetourTick < 0
                         || (level.getGameTime() - proactiveDetourTick) >= detourCooldown;
                 if (cooldownMet && proactiveDetourRetries < 3) {
-                    // Count as a retry only when position hasn't changed (detour didn't work)
+                    // Count as a retry only when position hasn't changed (detour didn't
                     if (proactiveDetourPos != null
                             && distanceBetweenPos(currentPosition, proactiveDetourPos) < 3.0) {
                         proactiveDetourRetries++;
@@ -2384,10 +2034,10 @@ public class TrainAIController {
                             shortId,
                             graphHit.shortId,
                             (int) graphDistanceToObstacle, proactiveDetourRetries);
-                    // Do NOT set bypassingTrainId — see original comment above.
+                    // Do NOT set bypassingTrainId - see original comment above.
                     return null;
                 }
-                // Detour exhausted — fall through to normal braking (safe graduated stop)
+                // Detour exhausted - fall through to normal braking (safe graduated
                 if (proactiveDetourRetries >= 3) {
                     CreateRailwayMod.aiDebug(
                             "[AI] Train {} detour gave up after {} retries — normal braking",
@@ -2397,11 +2047,6 @@ public class TrainAIController {
         }
 
 // StoppedTrainRegistry scan ()
-        // The registry is the AUTHORITATIVE source for stopped/crashed trains.
-        // Graph-walk BFS misses them (Create clears TravellingPoint data when stopped).
-        // Beam scan misses them on curves (heading doesn't follow track geometry).
-        // Registry scan: O(n) over stopped trains only, with distance + Y filter.
-        // Only runs when graphWalkScan didn't find an obstacle (it's the fallback).
         if (graphHit == null && (precisePosition != null || currentPosition != null)) {
             Vec3 myPos = precisePosition != null ? precisePosition
                     : Vec3.atCenterOf(currentPosition);
@@ -2420,7 +2065,6 @@ public class TrainAIController {
                 if (Math.abs(myPos.y - stPos.y) > 10) continue;
 
                 // Direction filter: only detect trains AHEAD of us (dot > -0.3)
-                // Generous threshold catches trains at wide angles (curves)
                 double toX = stPos.x - myPos.x;
                 double toZ = stPos.z - myPos.z;
                 if (headingX != 0 || headingZ != 0) {
@@ -2431,14 +2075,12 @@ public class TrainAIController {
                     }
                 }
 
-                // Found a stopped train ahead — get its controller for full data
+                // Found a stopped train ahead - get its controller for full data
                 TrainAIManager regMgr = TrainAIManager.getInstance();
                 if (regMgr != null) {
                     TrainAIController stoppedCtrl = regMgr.getController(stopped.trainId);
                     if (stoppedCtrl != null) {
                         // Parallel track filter:
-                        // If graphWalkScan already ran and verified our path is clear,
-                        // and this stopped train is on a different track, ignore it!
                         boolean sameTrack = isOnSameTrack(stoppedCtrl);
                         if (!sameTrack) {
                             if (graphScanRan) continue; // Graph scanner confirmed our track is clear!
@@ -2464,9 +2106,6 @@ public class TrainAIController {
         }
 
 // MovingTrainRegistry scan ()
-        // Additional safety layer for MOVING trains that BFS/beam missed on curves.
-        // Uses the registry's TTC (Time-To-Collision) prediction for closing trains.
-        // Only fires when graph walk didn't find anything (doesn't override BFS).
         if (graphHit == null && (precisePosition != null || currentPosition != null)) {
             Vec3 myPos = precisePosition != null ? precisePosition
                     : Vec3.atCenterOf(currentPosition);
@@ -2486,7 +2125,6 @@ public class TrainAIController {
                 if (Math.abs(myPos.y - mtPos.y) > 10) continue;
 
                 // Direction filter: must be roughly AHEAD (dot > 0.1)
-                // Tighter than stopped registry because moving trains have fresh heading
                 double toX = mtPos.x - myPos.x;
                 double toZ = mtPos.z - myPos.z;
                 if (headingX != 0 || headingZ != 0) {
@@ -2540,12 +2178,8 @@ public class TrainAIController {
         }
 
 // Ultra-close emergency scan (runs REGARDLESS of graphScanRan)
-        // When a train is stopped on a curve, Create stops updating TravellingPoint
-        // → myLeadingEdge = null → graphScanRan = false → normal proximity scan is
-        // skipped entirely → trains can phase into each other around bends.
         
-        // This unconditional scan fires on ANY train within BUFFER_CRITICAL * 2 (12
-        // blocks) that is clearly ahead of us.
+        // This unconditional scan fires on ANY train within BUFFER_CRITICAL * 2
         if (currentPosition != null) {
             TrainAIManager ultraMgr = TrainAIManager.getInstance();
             if (ultraMgr != null) {
@@ -2569,9 +2203,7 @@ public class TrainAIController {
                         double dot = tox * headingX + toz * headingZ;
                         if (dot < -2.0)
                             continue; // clearly behind
-// FIX: player-controlled trains skip perpDist filter
-                        // Player trains may have no graph data when they just sat down.
-                        // At ultra-close range we ALWAYS treat them as an obstacle.
+// player-controlled trains skip perpDist filter
                         if (!ultraOther.playerControlled) {
                             double perpDist = Math.abs(tox * headingZ - toz * headingX);
                             if (perpDist > 2.0) continue; // clearly on a parallel track (3+ blocks)
@@ -2600,15 +2232,8 @@ public class TrainAIController {
         }
 
 // Post-BFS proximity safety scan
-        // graphWalkScan follows routeNextHop and edge-identity. In two scenarios it
-        // can miss a real obstacle
-        // a) Edge-transition ticks: train slips into range before its edge data updates
-        // b) Stopped trains (JAM/WFC): Create stops updating TravellingPoint when the
-        // train is stationary, so myLeadingEdge becomes null → BFS never finds them.
         
         // Detection ranges (both require isOnSameTrack or noData AND dot > 0.3)
-        // • Stopped obstacles (JAM/WFC/YIELDING at speed≈0): 15 blocks
-        // • Moving obstacles (edge-transition): 5 blocks (BUFFER_CRITICAL)
         if (graphScanRan) {
             TrainAIManager proxMgr = TrainAIManager.getInstance();
             if (proxMgr != null && currentPosition != null) {
@@ -2624,21 +2249,19 @@ public class TrainAIController {
                         continue;
                     double physDist = distanceBetween(this, other);
                     boolean otherDerailed = other.derailed;
-// FIX: player trains always count as "stopped" obstacle
-                    // Even if speed > 0, player may brake instantly — treat conservatively
+// player trains always count as "stopped" obstacle
                     boolean otherStopped = other.playerControlled || otherDerailed
                             || ((other.currentState == TrainState.TRAFFIC_JAM
                                     || other.currentState == TrainState.WAIT_FOR_CLEARANCE
                                     || other.currentState == TrainState.YIELDING
                                     || other.currentState == TrainState.CRUISING)
                                     && other.currentSpeed < 0.02);
-                    // Player trains get extended detection range (20 blocks, same as derailed)
+                    // Player trains get extended detection range (20 blocks, same as
                     double proximityThreshold = other.playerControlled ? 20.0
                             : (otherDerailed ? 20.0 : (otherStopped ? 15.0 * bufferScale : BUFFER_CRITICAL * bufferScale));
                     if (physDist > proximityThreshold)
                         continue;
-// FIX: player trains bypass same-track filter
-                    // Player may not have graph data (just sat down), skip isOnSameTrack
+// player trains bypass same-track filter
                     boolean sameTrackConfirmed;
                     boolean noData;
                     if (other.playerControlled) {
@@ -2659,7 +2282,7 @@ public class TrainAIController {
                         double minDot = (otherStopped && sameTrackConfirmed) ? 0.0 : 0.3;
                         if (dot < minDot)
                             continue;
-                        // For non-player trains: lateral / parallel track filter (spacing is 3-4 blocks)
+                        // For non-player trains: lateral / parallel track filter (spacing is
                         if (!other.playerControlled) {
                             double perpDist = Math.abs(tox * headingZ - toz * headingX);
                             double perpLimit = otherDerailed ? 3.0 : 2.0;
@@ -2679,14 +2302,12 @@ public class TrainAIController {
                     return other;
                 }
             }
-            // No closer proximity hit — return graph-walk result
+            // No closer proximity hit - return graph-walk result
             return graphHit;
         }
 
 
 // FALLBACK: Signal blocks + edge identity + beam
-        // Used ONLY when graphWalkScan had no graph data (train just spawned, no
-        // TravellingPoint yet).
         TrainAIManager manager = TrainAIManager.getInstance();
         if (manager == null)
             return null;
@@ -2698,7 +2319,7 @@ public class TrainAIController {
             if (isIgnoringDisputedTrain(other))
                 continue;
 
-            // Different TrackGraph = trains on completely separate railway networks → skip
+            // Different TrackGraph = trains on completely separate railway networks
             if (myGraph != null && other.myGraph != null && myGraph != other.myGraph)
                 continue;
 
@@ -2714,16 +2335,14 @@ public class TrainAIController {
 // Same-track check
             boolean sameTrack = isOnSameTrack(other);
 
-            // If BOTH trains have TrackGraph data (signal blocks or edge), the result
-            // of isOnSameTrack() is authoritative — skip the beam fallback entirely.
-            // The beam fallback only runs when one of the trains has NO graph data yet.
+            // If BOTH trains have TrackGraph data (signal blocks or edge), the
             boolean useBeamFallback = !hasSufficientTrackData() || !other.hasSufficientTrackData();
 
-            // Parallel track (different tracks, data is reliable) — ignore completely.
+            // Parallel track (different tracks, data is reliable) - ignore
             if (!sameTrack && !useBeamFallback)
                 continue;
 
-            // Ignore TRAFFIC_JAM trains on a different track — not our concern.
+            // Ignore TRAFFIC_JAM trains on a different track - not our concern.
             if (!sameTrack && other.currentState == TrainState.TRAFFIC_JAM)
                 continue;
 
@@ -2732,23 +2351,19 @@ public class TrainAIController {
                 double toOtherX = other.currentPosition.getX() - currentPosition.getX();
                 double toOtherZ = other.currentPosition.getZ() - currentPosition.getZ();
                 double dot = toOtherX * headingX + toOtherZ * headingZ;
-                // On a curve, the train directly ahead may be at up to 90° to our current
-                // heading when it has already rounded the bend. Use -0.3 threshold so we
-                // keep detecting trains up to ~107° ahead. For confirmed-same-track trains
-                // (edge/node match), accept any non-clearly-behind angle (-0.5 threshold).
+                // On a curve, the train directly ahead may be at up to 90° to our
                 double minDot = sameTrack ? -0.5 : 0.15;
                 if (dot < minDot)
                     continue; // train is clearly behind us
 
                 if (!sameTrack) {
                     // Beam fallback: only when TrackGraph data is absent
-                    // Width adapts: 1.1 on straight, 2.5 on curves (TrackEdge.isTurn())
                     double perpDist = Math.abs(toOtherX * headingZ - toOtherZ * headingX);
                     if (perpDist > currentBeamTolerance)
                         continue;
                 }
             } else if (!sameTrack) {
-                // No heading yet and TrackGraph has no data — skip to be safe
+                // No heading yet and TrackGraph has no data - skip to be safe
                 continue;
             }
 
@@ -2769,38 +2384,13 @@ public class TrainAIController {
         return closest;
     }
 
-    /**
-     * Check if another train is on the SAME track as us using Create's TrackGraph
-     * data.
-     *
-     * Signal blocks are used ONLY for EXCLUSION (disjoint groups = different
-     * tracks).
-     * A signal block can span a junction or multiple parallel sections, so two
-     * trains
-     * sharing the same signal UUID does NOT guarantee they're on the same physical
-     * rail.
-     *
-     * Positive same-track detection uses
-     * a) TrackEdge identity — trains on the exact same rail segment share the edge
-     * object.
-     * b) Beam fallback (1.1 blocks in scanner) — catches trains on the same
-     * straight run
-     * that are too far apart to share an edge.
-     */
+    // Check if another train is on the SAME track as us using Create's
     public boolean isOnSameTrack(TrainAIController other) {
-        // TrackGraph identity: different graph objects = completely separate railway
-        // networks.
-        // This is the fastest exclusion check — O(1) object identity comparison.
+        // TrackGraph identity: different graph objects = completely separate
         if (myGraph != null && other.myGraph != null && myGraph != other.myGraph)
             return false;
 
         // EXCLUSION: if both have signal data and their groups are disjoint,
-        // the trains are in different signal blocks → confirmed different tracks.
-        // EXCEPTION: if the other train has no edge/node data (stopped, Create cleared
-        // TravellingPoint), its signal group may differ even though it is ON THE SAME
-        // physical rail (different signal block ahead on the same line). Skip exclusion
-        // for stopped trains with no live edge/node data — fall through to last-known
-        // check.
         boolean otherHasLivePositionalData = other.myLeadingEdge != null || other.myTrailingEdge != null
                 || other.myLeadingNode1 != null || other.myLeadingNode2 != null;
         if (otherHasLivePositionalData
@@ -2814,12 +2404,10 @@ public class TrainAIController {
             }
             if (!anyShared)
                 return false; // disjoint signal blocks = different tracks
-            // Shared group but a block can span parallel tracks — don't auto-confirm.
-            // Fall through to the edge check below.
+            // Shared group but a block can span parallel tracks - don't
         }
 
         // Edge identity: same TrackEdge object = same physical rail.
-        // Use last-known data as fallback for stopped trains whose live data is null.
         Object myEdgeLead = myLeadingEdge != null ? myLeadingEdge : myLastLeadingEdge;
         Object oEdgeLead = other.myLeadingEdge != null ? other.myLeadingEdge : other.myLastLeadingEdge;
         Object oEdgeTrail = other.myTrailingEdge;
@@ -2828,9 +2416,7 @@ public class TrainAIController {
         if (myTrailingEdge != null && (myTrailingEdge == oEdgeLead || myTrailingEdge == oEdgeTrail))
             return true;
 
-        // Node adjacency: trains sharing a TrackNode are on connected/same edges.
-        // Catches HEAD-ON trains (edge A→B vs B→A share both nodes).
-        // Also uses last-known node data for stopped trains.
+        // Node adjacency: trains sharing a TrackNode are on connected/same
         Object myN1 = myLeadingNode1 != null ? myLeadingNode1 : myLastLeadingNode1;
         Object myN2 = myLeadingNode2 != null ? myLeadingNode2 : myLastLeadingNode2;
         Object oN1 = other.myLeadingNode1 != null ? other.myLeadingNode1 : other.myLastLeadingNode1;
@@ -2842,8 +2428,7 @@ public class TrainAIController {
             sharedNode = myN1;
         if (sharedNode == null && myN2 != null && (myN2 == oN1 || myN2 == oN2))
             sharedNode = myN2;
-        // Check for MULTIPLE shared nodes (both N1 and N2 match) — a strong same-track
-        // signal
+        // Check for MULTIPLE shared nodes (both N1 and N2 match) - a strong
         boolean multipleShared = false;
         if (sharedNode != null) {
             if (sharedNode == myN1 && myN2 != null && (myN2 == oN1 || myN2 == oN2))
@@ -2856,28 +2441,16 @@ public class TrainAIController {
 
         if (sharedNode != null) {
 // Junction guard ()
-            // At crossroads (≥3 connections), perpendicular tracks CAN share a junction
-            // node without being on the same physical rail (side-by-side parallel curves).
-            // BUT at a SQUARE 4-way intersection (X crossroads), perpendicular trains
-            // ARE on a collision course at the shared junction node.
             
             // Distinction
-            // • Parallel side-by-side: trains heading the SAME direction, share a node
-            // only because the node is a curve endpoint beside them → NOT same track
-            // • X-intersection: trains heading TOWARD the junction from perpendicular
-            // branches → WILL collide at the junction → treat as same track
             
             // Detection: if BOTH trains are heading TOWARD the shared node from
-            // DIFFERENT edges, they are converging and will collide at the junction.
             Map<Object, Object> nodeConns = invokeGetConnectionsFrom(sharedNode);
             if (nodeConns != null && nodeConns.size() >= 3) {
                 Object myEdgeEff = myLeadingEdge != null ? myLeadingEdge : myLastLeadingEdge;
                 Object oEdgeEff = other.myLeadingEdge != null ? other.myLeadingEdge : other.myLastLeadingEdge;
                 if (myEdgeEff != null && oEdgeEff != null && myEdgeEff != oEdgeEff) {
-                    // Two trains on DIFFERENT edges at a switch / junction (e.g. passing loop / 2 passes).
-                    // They are physically on separate tracks!
-                    // Only treat as same track if BOTH trains are actively converging into the junction
-                    // from their branches and are within immediate collision distance (<6 blocks).
+                    // Two trains on DIFFERENT edges at a switch / junction (e.g. passing
                     double[] snXZ = getNodeXZ(sharedNode);
                     if (snXZ != null && currentPosition != null && other.currentPosition != null
                             && headingFromMovement && other.headingFromMovement) {
@@ -2897,7 +2470,6 @@ public class TrainAIController {
                         }
                     }
                     // In all other cases (diverging into 2 paths, parallel passing siding,
-                    // or one train waiting/stopped on a branch): DIFFERENT tracks!
                     return false;
                 }
                 // Same edge or edge unknown:
@@ -2907,43 +2479,34 @@ public class TrainAIController {
             return true;
         }
 
-        // No edge/node match — let the 1.1-block beam fallback in the scanner decide.
+        // No edge/node match - let the 1.1-block beam fallback in the scanner
         return false;
     }
 
-    /**
-     * Returns true if this train has any TrackGraph data available (signal groups
-     * or edge).
-     * When both trains have data, isOnSameTrack()'s result is authoritative and the
-     * beam fallback is not needed.
-     */
+    // Returns true if this train has any TrackGraph data available (signal
     private boolean hasSufficientTrackData() {
         return !myOccupiedSignalGroups.isEmpty() || myLeadingEdge != null || myTrailingEdge != null;
     }
 
-    /** Function-style wrapper for getConnectionsFrom. */
+    // Function-style wrapper for getConnectionsFrom.
     Map<Object, Object> getConnectionsFromNode(Object node) {
         return invokeGetConnectionsFrom(node);
     }
 
-    /** Function-style wrapper for getEdgeLength — used by CurveSpeedController. */
+    // Function-style wrapper for getEdgeLength - used by
     double getEdgeLengthSafe(Object edge) {
         return getEdgeLength(edge);
     }
 
 // Graph-Walk Scanner
 
-    /**
-     * Lazily initialize reflection handles for TrackEdge.getLength() and
-     * TrackGraph.getConnectionsFrom(TrackNode). Called each tick but only
-     * does work while the methods are still null and the objects are available.
-     */
+    // Lazily initialize reflection handles for TrackEdge.getLength() and
     private void initGraphWalkReflection() {
         if (getLengthMethod == null && myLeadingEdge != null) {
             getLengthMethod = findMethod(myLeadingEdge.getClass(), "getLength");
         }
         if (getConnectionsFromMethod == null && myGraph != null) {
-            // TrackGraph.getConnectionsFrom(TrackNode) — 1-arg method
+            // TrackGraph.getConnectionsFrom(TrackNode) - 1-arg method
             for (Method m : myGraph.getClass().getMethods()) {
                 if ("getConnectionsFrom".equals(m.getName()) && m.getParameterCount() == 1) {
                     getConnectionsFromMethod = m;
@@ -2953,21 +2516,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Build routeNextHop from Navigation.currentPath.
-     *
-     * Navigation.currentPath = List<Couple<TrackNode>> (javap-confirmed, Create
-     * 6.0.1-41).
-     * Each Couple(nodeA, nodeB) is one directed hop on our scheduled route.
-     *
-     * routeNextHop: nodeA → nodeB (IdentityHashMap, object identity).
-     * In graphWalkScan BFS: when we’re at nodeA and routeNextHop has an entry,
-     * only the branch leading to nodeB is followed; all other junctions are
-     * ignored.
-     *
-     * Does NOT call getConnectionsFrom — avoids the chicken-and-egg with
-     * initGraphWalkReflection.
-     */
+    // Build routeNextHop from Navigation.currentPath.
     private void updateRouteNextHop() {
         routeNextHop.clear();
         if (createTrainRef == null || navigationField == null)
@@ -2978,7 +2527,7 @@ public class TrainAIController {
             if (nav == null)
                 return;
 
-            // Lazily discover Navigation.currentPath (confirmed field name via javap)
+            // Lazily discover Navigation.currentPath (confirmed field name via
             if (!navPathReflInit) {
                 navPathReflInit = true;
                 navCurrentPathField = findField(nav.getClass(), "currentPath");
@@ -2997,7 +2546,6 @@ public class TrainAIController {
                     continue;
 
 // Extract nodeA (first) and nodeB (second) from Couple<TrackNode>
-                // Primary: Couple.getFirst() / Couple.getSecond() (public API in catnip)
                 Object nodeA = null, nodeB = null;
                 Method mFirst = findMethod(couple.getClass(), "getFirst");
                 Method mSecond = findMethod(couple.getClass(), "getSecond");
@@ -3043,11 +2591,11 @@ public class TrainAIController {
                 }
             }
         } catch (Exception ignored) {
-            // Reflection failure — routeNextHop stays empty (BFS runs unrestricted, safe)
+            // Reflection failure - routeNextHop stays empty (BFS runs unrestricted
         }
     }
 
-    /** Invoke TrackEdge.getLength() via cached reflection. */
+    // Invoke TrackEdge.getLength() via cached reflection.
     private double getEdgeLength(Object edge) {
         if (edge == null || getLengthMethod == null)
             return 0;
@@ -3058,46 +2606,14 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Junction look-ahead: check whether the exit segment after a junction has
-     * enough
-     * free space to fit our full train length.
-     *
-     * Walks 2 edges forward from the junction node along our route (via
-     * routeNextHop),
-     * accumulating edge lengths. Returns true if accumulated >= trainLength AND no
-     * obstacle (edgeToTrain / reverseEdgeMap) is found in that window.
-     *
-     * Two-edge depth covers trains up to ~2× typical segment length (~24 blocks).
-     * For
-     * longer trains the check is conservative (may miss a third edge), but that is
-     * safe
-     * a false positive at most causes the train to wait one extra cycle.
-     */
-    /**
-     * Junction exit clearance check ().
-     *
-     * Returns false (= do NOT enter junction) if ANY of the following
-     *  1. Another train is physically INSIDE the junction node area (≤ 5 blocks).
-     *  2. The exit edge is occupied by a forward or head-on train.
-     *  3. The exit edge is too short AND the NEXT edge is also occupied
-     *     (train would straddle the junction). [2-edge depth]
-     *  4. The exit edge + next edge combined are still too short AND the
-     *     THIRD edge is occupied. [3-edge depth for long consist safety]
-     *
-     * Short-but-empty exit edges are always fine: blocking on length alone
-     * without an occupying train causes cascading jams on empty roads.
-     */
+    // Junction look-ahead: check whether the exit segment after a junction
     private boolean isJunctionExitClear(Object junctionNode,
             Object exitNode,
             Map<Object, Object> juncConns,
             IdentityHashMap<Object, EdgeOccupancy> edgeToTrain,
             IdentityHashMap<Object, TrainAIController> reverseEdgeMap) {
 
-// Check 1: Physical junction occupancy
-        // ONLY count STOPPED trains (speed < 0.05) within 2.5 blocks of the junction node.
-        // A train passing THROUGH the junction at speed will clear in 1-2 ticks
-        // blocking on it would cause all approaching trains to halt unnecessarily.
+// Physical junction occupancy
         double[] juncXZ = getNodeXZ(junctionNode);
         if (juncXZ != null) {
             TrainAIManager juncMgr = TrainAIManager.getInstance();
@@ -3121,13 +2637,13 @@ public class TrainAIController {
             }
         }
 
-// Check 2: Exit edge occupancy
+// Exit edge occupancy
         Object exitEdge = juncConns.get(exitNode);
         if (exitEdge == null) return true; // no edge data — assume clear
         if (edgeToTrain.containsKey(exitEdge) || reverseEdgeMap.containsKey(exitEdge))
             return false;
 
-// Check 3: Second edge (if exit too short)
+// Second edge (if exit too short)
         double firstLen = getEdgeLength(exitEdge);
         if (firstLen >= trainLength) return true; // exit long enough — done
 
@@ -3140,7 +2656,7 @@ public class TrainAIController {
         if (edge2 != null && (edgeToTrain.containsKey(edge2) || reverseEdgeMap.containsKey(edge2)))
             return false; // second segment occupied and exit alone too short — would straddle
 
-// Check 4: Third edge (for long consists)
+// Third edge (for long consists)
         double secondLen = (edge2 != null) ? getEdgeLength(edge2) : 0;
         if (firstLen + secondLen >= trainLength) return true; // two edges enough
 
@@ -3159,7 +2675,7 @@ public class TrainAIController {
         return true;
     }
 
-    /** Invoke TrackGraph.getConnectionsFrom(node) via cached reflection. */
+    // Invoke TrackGraph.getConnectionsFrom(node) via cached reflection.
     @SuppressWarnings("unchecked")
     private Map<Object, Object> invokeGetConnectionsFrom(Object node) {
         if (node == null || myGraph == null || getConnectionsFromMethod == null)
@@ -3173,23 +2689,7 @@ public class TrainAIController {
         return null;
     }
 
-    /**
-     * Graph-walk forward scanner: walk edges from our leading TravellingPoint
-     * along the TrackGraph topology and check for other AI-controlled trains
-     * within maxDist blocks of rail distance.
-     *
-     * This is immune to curve-related detection failures — it follows the actual
-     * rail connectivity graph instead of casting a beam through 3D space.
-     *
-     * Detection approach
-     * 1. Check our own leading edge for another train ahead of us
-     * 2. BFS walk from our forward node (node2) through connected edges
-     * 3. For each edge, check if any other train occupies it (edge identity)
-     * 4. Sum edge lengths = accurate graph distance along rails
-     *
-     * Returns the controller of the nearest obstacle found, or null.
-     * Sets graphDistanceToObstacle (for display) and graphScanActive.
-     */
+    // Graph-walk forward scanner: walk edges from our leading
     private TrainAIController graphWalkScan(double maxDist) {
         graphDistanceToObstacle = -1;
         graphScanActive = false;
@@ -3199,7 +2699,7 @@ public class TrainAIController {
         graphFoundFreeDetour = false;
         graphJunctionNotEnoughSpace = false;
         graphJunctionYieldToId = null;
-        // Save previous junction reservation — if BFS doesn't renew it, train passed through
+        // Save previous junction reservation - if BFS doesn't renew it, train
         long previousJuncKey = lastReservedJunctionKey;
         lastReservedJunctionKey = -1; // will be set again by BFS if still approaching
 
@@ -3217,38 +2717,23 @@ public class TrainAIController {
         graphScanRan = true; // BFS has valid data — its result is authoritative
 
 // Use pre-built global scan maps from TrainAIManager (O(1) lookup).
-        // Old code built 3 local maps here with 3 separate O(n) loops per controller.
-        // Now a single O(n) loop runs once per tick in TrainAIManager.buildScanMaps().
-        // Per-train filters (self, bypass, junction yielding, Y-level) are applied at
-        // each query point via filterGlobalHit() instead of at build time.
         TrainScanMaps scanMaps = manager.getScanMaps();
         IdentityHashMap<Object, EdgeOccupancy> edgeToTrain = scanMaps.edgeToTrain;
         IdentityHashMap<Object, TrainAIController> reverseEdgeMap = scanMaps.reverseEdgeMap;
         IdentityHashMap<Object, TrainAIController> junctionApproachMap = scanMaps.junctionApproachMap;
 
         // hotfix: do NOT early-exit when maps are empty.
-        // Junction reservation checks (Check 0/1/2 in BFS) must always run so
-        // a lone train doesn't get stopped by stale reservations or ghost trains.
-        // The BFS will simply find no obstacles and return null at the end.
 
-// Step 1: check if another train is AHEAD on our own leading edge
-        // (Our own leading edge is always on our route — no side-track filter needed
-        // here)
+// check if another train is AHEAD on our own leading edge
         TrainAIController hit = filterBestFromOccupancy(edgeToTrain.get(myLeadingEdge));
         if (hit != null) {
             double posDiff = hit.myLeadingEdgePos - myLeadingEdgePos;
-            // Old threshold: 0.5 blocks. That left a blindspot: trains on the SAME edge
-            // within 0.5 blocks were not returned here (edge already in visited set,
-            // so BFS step 2 won't find them either) → undetected until physics collision.
-            // New: accept any train that is ahead OR overlapping (posDiff > -0.5).
-            // Negative means they've just slipped past us on the edge — still report
-            // for the emergency stop path in handleObstacleDetected.
+            // Old threshold: 0.5 blocks. That left a blindspot: trains on the SAME
             if (posDiff > -0.5) {
                 graphDistanceToObstacle = Math.max(0, posDiff);
                 graphScanActive = true;
                 graphHitIsParkingZone = false; // sharing our current edge — not a dead-end
-                // Departing train: same direction and faster → gap is widening.
-                // Only flag as departing when there's actually safe distance between us.
+                // Departing train: same direction and faster -> gap is widening.
                 graphHitIsDeparting = (posDiff > BUFFER_CLEARANCE)
                         && (hit.direction == this.direction)
                         && (hit.currentSpeed > this.currentSpeed + 0.05);
@@ -3256,21 +2741,13 @@ public class TrainAIController {
             }
         }
 
-// Step 1b: head-on train on the REVERSE of our leading edge
-        // Our edge is A→B; a head-on train is on B→A. The reverse of B→A is A→B
-        // (our own leading edge), which is what reverseEdgeMap maps.
+// head-on train on the REVERSE of our leading edge
         hit = filterGlobalHit(reverseEdgeMap.get(myLeadingEdge));
         if (hit != null) {
             double edgeLenHere = getEdgeLength(myLeadingEdge);
-            // We're at myLeadingEdgePos from A. Hit is at hit.myLeadingEdgePos from B (on
-            // B→A).
-            // Distance between = edgeLen - ourPos - theirPos.
-            // Allow negative (overlap) — trains inside each other need the emergency stop.
+            // We're at myLeadingEdgePos from A. Hit is at hit.myLeadingEdgePos from
             double headOnDist = edgeLenHere - myLeadingEdgePos - hit.myLeadingEdgePos;
-            // Threshold was 0.3 — that left a blindspot when trains got within 0.3 blocks
-            // (step 1b skipped, BFS doesn't walk backward) → CRUISING until collision.
-            // Now fire at any non-absurd distance (> -3 blocks allows up to 3 blocks
-            // overlap).
+            // Threshold was 0.3 - that left a blindspot when trains got within 0.3
             if (headOnDist > -3.0) {
                 graphDistanceToObstacle = Math.max(0, headOnDist);
                 graphScanActive = true;
@@ -3280,7 +2757,7 @@ public class TrainAIController {
             }
         }
 
-// Step 2: BFS walk forward from node2 through connected edges
+// BFS walk forward from node2 through connected edges
         double edgeLen = getEdgeLength(myLeadingEdge);
         double remainingOnCurrent = Math.max(0, edgeLen - myLeadingEdgePos);
 
@@ -3288,19 +2765,12 @@ public class TrainAIController {
         Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         visited.add(myLeadingEdge);
         // Track visited NODES to prevent BFS from walking backward.
-        // Create uses directed edges: edge(A→B) ≠ edge(B→A). Without node tracking,
-        // BFS at node2 can walk backward through reverse edge(node2→node1), detecting
-        // trains BEHIND us as if they were ahead → false TRAFFIC_JAM.
         Set<Object> visitedNodes = Collections.newSetFromMap(new IdentityHashMap<>());
         visitedNodes.add(myLeadingNode1); // block backward walk from start
-        // Entry format: {TrackNode node, double distanceSoFar, Object previousEdge}
+        // Entry format: {TrackNode node, double distanceSoFar, Object
         queue.add(new Object[] { myLeadingNode2, remainingOnCurrent, myLeadingEdge });
 
-        // NOTE: Converging-junction detection (nodeToConvTrain) was removed.
-        // It fired on SHARED JUNCTION NODES between parallel oval-track loops, causing
-        // false stops. The stopped train then got hit because the other train (on a
-        // separate loop) missed it at close range. reverseEdgeMap catches all real
-        // head-on cases; same-direction trains are caught by edgeToTrain.
+        // Converging-junction detection (nodeToConvTrain) was removed.
 
         TrainAIController closestHit = null;
         double closestDist = Double.MAX_VALUE;
@@ -3321,12 +2791,6 @@ public class TrainAIController {
                 continue;
 
 // Junction convergence check
-            // If another train is approaching THIS node from a side branch (not on our
-            // route), they will physically arrive at this junction and merge onto our
-            // track. We must treat them as an obstacle at physical distance.
-            // Guard: only fire if the node is a REAL junction (connectionsFrom has 2+
-            // entries meaning multiple branches meet here). This skips simple curve nodes
-            // where any two trains on parallel ovals both happen to target the end-node.
             TrainAIController juncHit = filterGlobalHit(junctionApproachMap.get(node));
             if (juncHit != null) {
                 Map<Object, Object> juncConns = invokeGetConnectionsFrom(node);
@@ -3341,32 +2805,23 @@ public class TrainAIController {
                 }
                 if (isRealJunction) {
                     // Cross-junction safety: at a crossroads, two trains can
-                    // enter from perpendicular branches and exit to different branches
-                    // without ever being on the same rail segment. Three-layer check
-                    // 1. Route exit comparison (most reliable when both have route data)
-                    // 2. Heading angle — perpendicular approach = crossing paths
-                    // 3. Entry edge identity — different entry edges at 4+ junction
                     Object myExit = routeNextHop.isEmpty() ? null : routeNextHop.get(node);
                     Object theirExit = juncHit.routeNextHop.isEmpty() ? null : juncHit.routeNextHop.get(node);
-                    // Layer 1: different exit nodes → non-conflicting routes
+                    // different exit nodes -> non-conflicting routes
                     if (myExit != null && theirExit != null && myExit != theirExit)
                         continue;
-                    // Layer 2: heading angle check — if nearly perpendicular, trains are
-                    // on crossing paths even when route data is incomplete.
+                    // heading angle check - if nearly perpendicular, trains are
                     if (headingFromMovement && juncHit.headingFromMovement) {
                         double hdot = headingX * juncHit.headingX + headingZ * juncHit.headingZ;
-                        // |dot| < 0.5 → angle between 60° and 120° → perpendicular crossing
+                        // |dot| < 0.5 -> angle between 60° and 120° -> perpendicular crossing
                         if (Math.abs(hdot) < 0.5) {
-                            // Layer 3: at 4+ connection junctions with different entry edges,
-                            // perpendicular trains never compete for the same rail segment.
+                            // at 4+ connection junctions with different entry edges,
                             if (juncConns != null && juncConns.size() >= 4
                                     && myLeadingEdge != null && juncHit.myLeadingEdge != null
                                     && myLeadingEdge != juncHit.myLeadingEdge) {
                                 continue; // perpendicular crossing — let both pass
                             }
                             // 3-way junction: perpendicular but might merge at exit.
-                            // Only allow if exits are confirmed different (handled by Layer 1).
-                            // When exits are unknown, fall through to block (conservative).
                         }
                     }
                     // Priority check FIRST, then FCFS (distance) as tiebreaker
@@ -3386,7 +2841,7 @@ public class TrainAIController {
                     }
 
                     if (myP.dominates(otherP)) {
-                        // WE dominate by priority — we DO NOT yield!
+                        // WE dominate by priority - we DO NOT yield!
                         continue;
                     }
                     if (!otherP.dominates(myP)) {
@@ -3395,7 +2850,7 @@ public class TrainAIController {
                         boolean tieRange = Math.abs(otherToJunc - dist) <= 2.0;
                         boolean weYieldOnTie = tieRange && trainId.compareTo(juncHit.trainId) < 0;
                         if (!otherIsCloser && !weYieldOnTie) {
-                            // WE have priority by distance — don't treat converging train as obstacle
+                            // WE have priority by distance - don't treat converging train as
                             continue;
                         }
                     }
@@ -3416,34 +2871,23 @@ public class TrainAIController {
             if (connections == null)
                 continue;
 
-// Junction look-ahead () — "First come, first served"
-            // Every junction node found in the BFS walk
-            // 1. Check if our exit branch is occupied (isJunctionExitClear).
-            // 2. Scan ALL trains converging on this junction from ANY branch.
-// The train closer to the junction has right-of-way.
-// The train further away (dist > otherDistToJunc + 4) yields.
-            // This covers perpendicular crossings, T-junctions, curve exits.
+// Junction look-ahead () - "First come, first served"
             if (connections != null && connections.size() >= 3) {
                 double[] jXZ = getNodeXYZ(node);
 
 // Compute braking distance for dynamic ranges
-                // Capped at 18 blocks to prevent random stops far from junctions.
-                // At max speed 1.4 b/t, real braking dist = 26 blocks but we only
-                // need to START checking ~18 blocks out (enough to decelerate smoothly).
                 double decelForJunc = getDecelRate();
                 double juncBrakeDist = (currentSpeed * currentSpeed) / (2.0 * decelForJunc) + 3.0;
                 juncBrakeDist = Math.min(Math.max(8.0, juncBrakeDist), 18.0);
 
-// Check 0 (, ): Junction Reservation Mutex
-                // MUST acquire reservation before entering ANY junction.
-                // Range: braking distance + 3 (enough to stop before junction)
+// Junction Reservation Mutex
                 boolean signalProtected = createWaitingForSignal && createDistToSignal < dist + 10;
                 if (!graphJunctionNotEnoughSpace && jXZ != null
                         && dist <= juncBrakeDist && !signalProtected) {
                     long juncKey = JunctionReservationManager.packKey(jXZ[0], jXZ[1], jXZ[2]);
                     long tick = lastKnownLevel != null ? lastKnownLevel.getGameTime() : 0;
 
-                    // RNSA Layer 3 (Safety Validation): Verify junction is physically clear of any trailing wagons
+                    // RNSA Layer 3 (Safety Validation): Verify junction is physically clear
                     boolean physicallyClear = com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance()
                             .isPhysicallyClear(juncKey, trainId);
                     if (physicallyClear) {
@@ -3491,7 +2935,6 @@ public class TrainAIController {
                         }
                         if (winner != null) {
                             // We (B) lost the junction to A (winner).
-                            // Set junctionYieldingToId = A so that A's scans skip US.
                             junctionYieldingToId = winner;
                             junctionYieldingSince = tick;
                             TrainAIManager winMgr = TrainAIManager.getInstance();
@@ -3507,7 +2950,7 @@ public class TrainAIController {
                                     winner.toString().substring(0, 8), dist);
                         }
                     } else {
-                        // We got the reservation — we are the PASSER.
+                        // We got the reservation - we are the PASSER.
                         lastReservedJunctionKey = juncKey;
                         if (result.ghostPassTarget != null) {
                             setBypassIgnore(result.ghostPassTarget, tick + 200);
@@ -3516,9 +2959,7 @@ public class TrainAIController {
                 }
 
 
-                // Check 1: exit path occupied?
-                // SKIP if we hold the reservation (exit safety is covered by reservation).
-                // Range: braking distance (need to stop before entering if exit blocked)
+                // exit path occupied?
                 boolean weHoldReservation = (lastReservedJunctionKey != -1 && jXZ != null
                         && lastReservedJunctionKey == JunctionReservationManager.packKey(jXZ[0], jXZ[1], jXZ[2]));
                 if (!weHoldReservation && !graphJunctionNotEnoughSpace && !routeNextHop.isEmpty()
@@ -3536,11 +2977,7 @@ public class TrainAIController {
                     }
                 }
 
-// Check 2 (, hotfix ): stopped train physically inside junction
-                // Only fires when we do NOT already hold the reservation for this junction.
-                // If we hold the reservation, we have right-of-way — skip this check entirely.
-                // Also: only block on STOPPED trains (speed < 0.12). Moving trains clear in 1-2 ticks
-                // and blocking on them causes the 2-3s false-stop at every junction exit.
+// stopped train physically inside junction
                 boolean weHoldThisJunc = (lastReservedJunctionKey != -1 && jXZ != null
                         && lastReservedJunctionKey == JunctionReservationManager.packKey(jXZ[0], jXZ[1], jXZ[2]));
                 if (!graphJunctionNotEnoughSpace && !weHoldThisJunc && jXZ != null
@@ -3555,7 +2992,7 @@ public class TrainAIController {
                                     && other.junctionYieldingToId.equals(this.trainId)) continue;
                             if (other.currentPosition == null) continue;
                             if (myGraph != null && other.myGraph != null && myGraph != other.myGraph) continue;
-// skip trains moving at speed — they'll clear in 1-2 ticks
+// skip trains moving at speed - they'll clear in 1-2 ticks
                             if (other.currentSpeed > 0.12) continue;
                             int dyo = Math.abs(currentPosition.getY() - other.currentPosition.getY());
                             if (dyo > 6) continue;
@@ -3589,33 +3026,18 @@ public class TrainAIController {
                     continue;
                 if (!visited.add(nextEdge))
                     continue;
-                // Skip already-visited nodes — prevents backward walks via reverse edges
+                // Skip already-visited nodes - prevents backward walks via reverse edges
                 if (!visitedNodes.add(nextNode))
                     continue;
 
 // Route-path filter (SIDE_TRACK elimination)
-                // routeNextHop: maps each route node to its expected next node.
-                // If we’re at a known route node, ONLY follow the branch toward
-                // routeNextHop.get(node).
-                // Any other branch (parallel sidings, opposite loop side, depots) is invisible.
-                // Degrades safely: if routeNextHop is empty, BFS walks all branches (old
-                // behavior).
                 if (!routeNextHop.isEmpty()) {
                     Object expectedNext = routeNextHop.get(node);
                     if (expectedNext != null && nextNode != expectedNext) {
 // Proactive detour detection
-                        // This is an off-route branch at a known junction node.
-                        // If this alternative edge has no trains on it, flag it.
-                        // When our primary route is also blocked (closestHit will be set),
-                        // scanForObstacleController immediately cancels navigation so Create
-                        // re-pathfinds via the free alternative — no 5-second wait needed.
                         if (!edgeToTrain.containsKey(nextEdge)
                                 && !reverseEdgeMap.containsKey(nextEdge)) {
                             // Dead-end guard (): only flag as a viable detour if
-                            // the branch node has ≥2 connections (i.e. it leads somewhere).
-                            // A single-connection node is a siding/depot dead-end; Create
-                            // cannot route to a scheduled destination through it, so
-                            // canceling navigation just produces "can't find path" spam.
                             Map<Object, Object> branchNodeConns = invokeGetConnectionsFrom(nextNode);
                             if (branchNodeConns != null && branchNodeConns.size() >= 2) {
                                 graphFoundFreeDetour = true;
@@ -3640,13 +3062,10 @@ public class TrainAIController {
                 }
 
                 // Check for head-on (oncoming) train on the reverse of this edge.
-                // BFS edge goes node→nextNode. Oncoming train is on edge(nextNode→node).
-                // reverseEdgeMap maps edge(node→nextNode) to that oncoming train.
                 hit = filterGlobalHit(reverseEdgeMap.get(nextEdge));
                 if (hit != null) {
                     double revEdgeLen = getEdgeLength(nextEdge);
-                    // Oncoming: train is hit.myLeadingEdgePos from their start (nextNode side).
-                    // Distance from node (our side) = edgeLen - hit.myLeadingEdgePos
+                    // Oncoming: train is hit.myLeadingEdgePos from their start (nextNode
                     double totalDist = dist + (revEdgeLen - hit.myLeadingEdgePos);
                     if (totalDist < closestDist && totalDist <= maxDist) {
                         closestDist = totalDist;
@@ -3666,24 +3085,17 @@ public class TrainAIController {
         }
 
 // Adaptive track-size scaling ()
-        // maxReachDist = deepest forward distance BFS could walk = available track ahead.
-        // Compute bufferScale: clamp(capacity / 100, 0.3, 1.0)
-        // Small loop (20b) → scale 0.3 → effective BUFFER_CRITICAL = 2.4, range = 15
-        // Medium track (60b) → scale 0.6 → BUFFER_CRITICAL = 4.8, range = 30
-        // Large network (100+) → scale 1.0 → full limits
         localTrackCapacity = maxReachDist;
         bufferScale = Math.max(0.3, Math.min(1.0, localTrackCapacity / 100.0));
 
 // Junction reservation release (RNSA Layer 3 Safety Validation)
-        // If the old reservation key was NOT re-acquired in this BFS walk,
-        // release it ONLY IF the train's trailing wagons have physically cleared the junction!
         if (previousJuncKey != -1 && previousJuncKey != lastReservedJunctionKey) {
             boolean tailCleared = com.fizzylovely.railwayevolution.rnsa.roe.RailOccupancyEngine.getInstance()
                     .isPhysicallyClear(previousJuncKey, trainId);
             if (tailCleared) {
                 JunctionReservationManager.getInstance().release(previousJuncKey, trainId);
             } else {
-                // Tail is still traversing the junction — extend reservation to prevent head-on switch collision!
+                // Tail is still traversing the junction - extend reservation to prevent
                 lastReservedJunctionKey = previousJuncKey;
             }
         }
@@ -3693,21 +3105,12 @@ public class TrainAIController {
             graphScanActive = true;
 
 // Dead-end / Parking Zone detection
-            // If the exit node of the hit edge has no further rail connections (or only
-            // the back-edge we came from), the train is sitting at a depot / station
-            // siding.
-            // We apply a soft approach profile instead of hard YIELDING/WFC braking.
             if (closestHitExitNode != null) {
                 Map<Object, Object> beyond = invokeGetConnectionsFrom(closestHitExitNode);
                 graphHitIsParkingZone = (beyond == null || beyond.isEmpty() || beyond.size() <= 1);
             }
 
 // Departing train detection
-            // If the obstacle is moving in the same direction as us AND faster, the gap is
-            // increasing. No braking is needed while the train is pulling away from us.
-            // NEVER apply this to head-on (oncoming) trains: both trains have
-            // direction=true
-            // (positive speed), so the direction check would falsely pass → collision.
             graphHitIsHeadOn = closestHitIsReverse;
             graphHitIsDeparting = !graphHitIsHeadOn
                     && (closestHit.direction == this.direction)
@@ -3716,23 +3119,12 @@ public class TrainAIController {
         return closestHit;
     }
 
-    /**
-     * Avoidance marker check — called after reverse completes.
-     *
-     * Returns true if
-     * a) The avoidance marker is still active (hasn't expired), AND
-     * b) The train that was blocking us is still in front on the same edge.
-     *
-     * This prevents the train from immediately charging back onto the blocked
-     * segment
-     * right after it backs up.
-     */
+    // Avoidance marker check - called after reverse completes.
     private boolean isBlockedEdgeStillOccupied(long currentTick) {
         if (blockedEdge == null && blockedByTrainId == null)
             return false;
         if (currentTick > avoidanceUntilTick) {
-            // Avoidance marker expired — also clear bypass so the forward scan
-            // sees the original obstacle again on the very next tick.
+            // Avoidance marker expired - also clear bypass so the forward scan
             blockedEdge = null;
             blockedByTrainId = null;
             bypassingTrainId = null;
@@ -3747,18 +3139,14 @@ public class TrainAIController {
             TrainAIController blocker = manager.getController(blockedByTrainId);
             if (blocker != null && blocker.currentPosition != null) {
                 // Only block re-entry if the blocker is STILL on the same exact edge
-                // as when we had to reverse. Once it has left that edge, clear immediately.
-                // The old distance-fallback (dist <= minimumStopDistance*3 = 15 blocks)
-                // caused false positives: a train at the station 10 blocks ahead would
-                // keep this returning true, permanently blocking approach after reverse.
                 if (blockedEdge != null
                         && (blockedEdge == blocker.myLeadingEdge || blockedEdge == blocker.myTrailingEdge)) {
                     return true;
                 }
-                // Blocker has left the blocked edge — fall through to clear below.
+                // Blocker has left the blocked edge - fall through to clear below.
             }
         }
-        // Blocker gone or moved away — clear all markers so forward scan is restored
+        // Blocker gone or moved away - clear all markers so forward scan is
         blockedEdge = null;
         blockedByTrainId = null;
         bypassingTrainId = null;
@@ -3768,42 +3156,17 @@ public class TrainAIController {
 
 // Decision Handling
 
-    /**
-     * Handle a train detected ahead. Uses a 4-stage graduated braking curve
-     * Stage 0 (≤ BUFFER_CRITICAL = 6 blocks): WAIT_FOR_CLEARANCE — complete lockout
-     * Stage 1 (≤ minimumStopDistance = 7 blocks): hard stop — never go closer
-     * Stage 2 (≤ 30% of range = 15 blocks): full stop and yield
-     * Stage 3 (≤ 50% of range = 25 blocks): crawl at 20% max speed
-     * Stage 4 (≤ 75% of range = 37 blocks): half max speed
-     * Stage 5 (≤ range = 50 blocks): proportional braking
-     *
-     * Micro-braking: instead of instantly zeroing speed, stages 1-2 reduce at
-     * max 30% per tick to avoid the "nose dip" effect from abrupt stops.
-     */
+    // Handle a train detected ahead. Uses a 4-stage graduated braking curve
     private static final double BUFFER_CRITICAL = 8.0; // blocks — lockout zone (edge-to-edge)
     private static final double BUFFER_CLEARANCE = 12.0; // blocks — hysteresis resume threshold
     private static final double CONTEXTUAL_EARLY_BRAKE_DIST = 40.0; // blocks — early smoothStop when obstacle is stuck
 
-    /**
-     * Handle a train detected ahead — kinematic adaptive braking.
-     *
-     * Braking stages (v² = v₀² + 2·a·d)
-     * CRITICAL (≤ BUFFER_CRITICAL = 6 b) : WAIT_FOR_CLEARANCE + hard stop
-     * HARD STOP (≤ minStop = 7 b) : YIELDING + force stop
-     * CONVOY (gap ≥ CONVOY_MIN_GAP, same dir): FOLLOWING — match obstacle speed
-     * KINEMATIC (required braking dist > gap) : set speed proportional to gap
-     * FAR (> kinematic dist) : proportional slow-down
-     *
-     * Predictive TTC: if closing speed gives time-to-contact < CRITICAL_TTC_TICKS,
-     * override to hard stop regardless of absolute distance.
-     */
+    // Handle a train detected ahead - kinematic adaptive braking.
     private void handleObstacleDetected(double distance, TrainAIController obstacle, long currentTick) {
         double minStop = RailwayConfig.minimumStopDistance.get();
         double range = RailwayConfig.obstacleDetectionRange.get();
 
 // Adaptive track-size scaling ()
-        // On small tracks, reduce all buffer thresholds proportionally.
-        // bufferScale = 0.3 (tiny loop) .. 1.0 (big network)
         double scaledCritical = BUFFER_CRITICAL * bufferScale;
         double scaledMinStop = minStop * bufferScale;
         double scaledClearance = BUFFER_CLEARANCE * bufferScale;
@@ -3827,7 +3190,6 @@ public class TrainAIController {
         }
 
 // Predictive TTC check
-        // Closing speed = my speed - obstacle speed (positive = we are approaching)
         double obstacleSpeed = (obstacle.direction == this.direction)
                 ? obstacle.currentSpeed
                 : -obstacle.currentSpeed; // head-on: obstacle coming toward us
@@ -3835,7 +3197,7 @@ public class TrainAIController {
         if (closingSpeed > 0.01) {
             double ttcTicks = distance / closingSpeed;
             if (ttcTicks < CRITICAL_TTC_TICKS) {
-                // TTC < 1.5 s — hard stop regardless of distance
+                // TTC < 1.5 s - hard stop regardless of distance
                 forceStop();
                 transitionTo(TrainState.YIELDING, currentTick,
                         "ttc_brake_ttc=" + String.format("%.0f", ttcTicks) + "t");
@@ -3844,8 +3206,6 @@ public class TrainAIController {
         }
 
 // Stage 2: CONVOY FOLLOWING
-        // If the obstacle is ahead, same direction, same speed, within following gap
-        // increase a counter. After CONVOY_CONFIRM_TICKS enter following mode.
         boolean sameDir = obstacle.direction == this.direction;
         boolean fastEnough = obstacle.currentSpeed > maxSpeed * 0.15; // not nearly stopped
         boolean gapOk = distance >= CONVOY_MIN_GAP && distance <= CONVOY_MAX_GAP;
@@ -3868,8 +3228,6 @@ public class TrainAIController {
         }
 
 // Stage 3: Kinematic braking curve
-        // Required braking distance to reach obstacle's speed from our speed.
-        // d_needed = (v_us² - v_obs²) / (2 * DECEL_RATE)
         double vUs = this.currentSpeed;
         double vObs = sameDir ? Math.max(0, obstacle.currentSpeed) : 0;
         double dNeeded = (vUs * vUs - vObs * vObs) / (2.0 * getDecelRate());
@@ -3878,7 +3236,6 @@ public class TrainAIController {
 
         if (distance <= brakeTrigger) {
             // Compute target speed that would stop exactly at minStop gap
-            // v_target = sqrt(max(0, v_obs² + 2·a·(d - scaledMinStop)))
             double excess = Math.max(0, distance - scaledMinStop);
             double vTarget = Math.sqrt(Math.max(0, vObs * vObs + 2.0 * getDecelRate() * excess));
             vTarget = Math.min(vTarget, maxSpeed); // never exceed max
@@ -3896,8 +3253,7 @@ public class TrainAIController {
             return;
         }
 
-// Stage 4: Far approaching — proportional slow-down
-        // Scale to 60% speed at 75% of range, 30% at 50% of range.
+// Stage 4: Far approaching - proportional slow-down
         double factor = Math.max(0.3, Math.min(1.0, (distance - brakeTrigger) / (scaledRange - brakeTrigger)));
         double targetSpd = maxSpeed * factor;
         applySpeedControl(targetSpd);
@@ -3905,36 +3261,20 @@ public class TrainAIController {
                 "kinematic_approach_f=" + String.format("%.2f", factor));
     }
 
-    /**
-     * Handle the case when no obstacle is detected — resume normal speed.
-     *
-     * WAIT_FOR_CLEARANCE uses hysteresis: entered at < 5 blocks, only exits
-     * when the scanner reports NO obstacle at all (meaning the forward train is
-     * now beyond the full scan range or has moved to a different track).
-     * The BUFFER_CLEARANCE (7 blocks) threshold is enforced in the
-     * obstacle-detected
-     * path — if an obstacle IS detected but farther than 7 blocks, the standard
-     * graduated braking handles it instead of re-entering WAIT_FOR_CLEARANCE.
-     */
-    // Soft-resume: after stopping, limit speed for RESUME_RAMP_TICKS so we don't
-    // instantly slam into a train that just barely left detection range.
+    // Handle the case when no obstacle is detected - resume normal speed.
     private long resumedAtTick = -1;
     private static final int RESUME_RAMP_TICKS = 40; // 2 seconds of gradual acceleration
 
     private void handleNoObstacle(long currentTick) {
         if (currentState == TrainState.WAIT_FOR_CLEARANCE) {
-            // Guard 1 — minimum 30 ticks in WFC before any exit is allowed.
+            // minimum 30 ticks in WFC before any exit is allowed.
             long timeInState = currentTick - stateEnteredTick;
             if (timeInState < 30) {
                 forceStop();
                 return;
             }
 
-            // Guard 3 — rolling distance history check.
-            // We sample the physical distance to the WFC obstacle every tick and store
-            // the last 3 readings. Only exit WFC when ALL 3 samples >= BUFFER_CLEARANCE.
-            // EXCEPTION: When BFS graph scanner ran and found NO obstacle along our track,
-            // an obstacle parked on an adjacent/parallel track must not block clearance!
+            // rolling distance history check.
             if (wfcObstacleTrainId != null && (!graphScanRan || graphScanActive)) {
                 TrainAIManager mgr = TrainAIManager.getInstance();
                 if (mgr != null) {
@@ -3960,7 +3300,7 @@ public class TrainAIController {
                 }
             }
 
-            // Guard 4 — Only wait if the locked obstacle is head-on on the same single track
+            // Only wait if the locked obstacle is head-on on the same single track
             if (wfcObstacleTrainId != null && graphHitIsHeadOn) {
                 TrainAIManager mgrG4 = TrainAIManager.getInstance();
                 if (mgrG4 != null) {
@@ -3972,7 +3312,7 @@ public class TrainAIController {
                 }
             }
 
-            // All guards passed — safe to resume.
+            // All guards passed - safe to resume.
             Arrays.fill(wfcDistHistory, -1);
             wfcDistIdx = 0;
             convoyFollowTicks = 0;
@@ -3983,7 +3323,7 @@ public class TrainAIController {
             wakeCreateNavigation();
             transitionTo(TrainState.CRUISING, currentTick, "clearance_granted");
             totalWaitTicks = 0;
-            // Сброс aging — препятствие убралось, едем
+            // Сброс aging - препятствие убралось, едем
             com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry
                     .getInstance().resetAging(this.trainId);
             return;
@@ -3992,14 +3332,13 @@ public class TrainAIController {
         if (currentState == TrainState.YIELDING || currentState == TrainState.ANALYZING_OBSTACLE
                 || currentState == TrainState.TRAFFIC_JAM) {
 
-            // Avoidance marker: if we just reversed from a jam and the blocking train
-            // is still on the same edge, don't resume — yield again immediately.
+            // Avoidance marker: if we just reversed from a jam and the blocking
             if (isBlockedEdgeStillOccupied(currentTick)) {
                 forceStop();
                 return;
             }
 
-            // Path is clear — reset convoy tracking and resume.
+            // Path is clear - reset convoy tracking and resume.
             convoyFollowTicks = 0;
             convoyLeaderId = null;
             junctionBlockedSinceTick = -1;
@@ -4008,15 +3347,13 @@ public class TrainAIController {
             wakeCreateNavigation();
             transitionTo(TrainState.CRUISING, currentTick, "path_clear_resuming");
             totalWaitTicks = 0;
-            // Сброс aging — путь открыт, поезд возобновляет движение
+            // Сброс aging - путь открыт, поезд возобновляет движение
             com.fizzylovely.railwayevolution.ai.priority.TrainPriorityRegistry
                     .getInstance().resetAging(this.trainId);
         }
 
         if (currentState == TrainState.CRUISING) {
             // Adaptive speed profiling for short tracks / blocks:
-            // If the available track ahead is short (e.g. 5..45 blocks to next switch/end),
-            // compute a smooth cruising speed so the train doesn't violently accelerate and brake.
             if (localTrackCapacity > 2.0 && localTrackCapacity < 45.0 && !playerControlled) {
                 double safeCruise = Math.sqrt(Math.max(0, 2.0 * 0.018 * (localTrackCapacity - 4.0)));
                 safeCruise = Math.min(maxSpeed, Math.max(0.25, safeCruise));
@@ -4033,9 +3370,6 @@ public class TrainAIController {
                 }
             } else {
                 // Clear track / world load safety:
-                // If the train has NO obstacle ahead, throttle should ALWAYS be 1.0.
-                // If Create loaded the train with throttle=0.0 (from a previous stop or NBT),
-                // restore throttle immediately so the train can accelerate.
                 if (throttleField != null) {
                     try {
                         double th = throttleField.getDouble(createTrainRef);
@@ -4045,7 +3379,7 @@ public class TrainAIController {
                     } catch (Exception ignored) {}
                 }
             }
-            // If stationary with active schedule but paused/stuck, restore throttle & wake navigation
+            // If stationary with active schedule but paused/stuck, restore throttle
             if (currentSpeed < 0.02) {
                 restoreThrottle();
                 wakeCreateNavigation();
@@ -4053,20 +3387,11 @@ public class TrainAIController {
         }
 
 // Stuck CRUISING recovery
-        // When the train has been CRUISING with speed≈0 longer than
-        // STUCK_CRUISING_REROUTE_TICKS,
-        // Create's navigation likely has no valid path (broken rail, invalid schedule
-        // entry).
-        // Cancelling navigation makes Create re-pathfind. If an alternative route
-        // exists the
-        // train will take it. Guard: distToDestination > 2 avoids disturbing station
-        // waits.
         if (currentState == TrainState.CRUISING
                 && currentSpeed < 0.02
                 && distToDestination > 2.0
                 && (currentTick - stateEnteredTick) > STUCK_CRUISING_REROUTE_TICKS) {
-            // Exponential backoff: 200 → 400 → 800 → 1600 ticks between retries.
-            // Counter resets when the train actually moves ≥1 block between attempts.
+            // Exponential backoff: 200 -> 400 -> 800 -> 1600 ticks between retries.
             long stuckCooldown = (long) REROUTE_COOLDOWN_TICKS << Math.min(3, stuckCruisingRetries);
             if (lastRerouteTick < 0 || (currentTick - lastRerouteTick) > stuckCooldown) {
                 if (lastStuckCruisingPos != null && currentPosition != null
@@ -4087,9 +3412,6 @@ public class TrainAIController {
                         String.format("%.1f", distToDestination), stuckCooldown);
 
                 // After 2+ failed wake attempts: if space behind exists, escalate to
-                // YIELDING so the YIELDING→REVERSING chain backs us to the nearest
-                // junction. After reversing, wakeCreateNavigation() is called and Create
-                // re-routes via the detour (broken-track-ahead + detour-behind scenario).
                 if (stuckCruisingRetries >= 2 && spaceAvailableBehind
                         && RailwayConfig.reverseManeuverEnabled.get()) {
                     CreateRailwayMod.aiLog(
@@ -4105,11 +3427,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Soft-resume ramp: for RESUME_RAMP_TICKS after resuming from a stop,
-     * gradually ramp speed from zero to maxSpeed using the kinematic constant.
-     * This prevents instant full-throttle jerk after AI stops.
-     */
+    // Soft-resume ramp: for RESUME_RAMP_TICKS after resuming from a stop,
     private void applyResumeRamp(long currentTick) {
         if (resumedAtTick <= 0)
             return;
@@ -4118,9 +3436,7 @@ public class TrainAIController {
             resumedAtTick = -1;
             return;
         }
-        // Kinematic ramp: v = sqrt(2 * a * d_elapsed) where d_elapsed = elapsed *
-        // meanSpeed
-        // Simpler approximation: linear ramp from 0.1*max to max over RESUME_RAMP_TICKS
+        // Kinematic ramp: v = sqrt(2 * a * d_elapsed) where d_elapsed = elapsed
         double rampFactor = 0.1 + 0.9 * ((double) (elapsed + 1) / RESUME_RAMP_TICKS);
         double rampSpeed = maxSpeed * rampFactor;
         if (currentSpeed < rampSpeed) {
@@ -4128,10 +3444,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Restore Create's throttle multiplier to 1.0 and targetSpeed so Navigation can drive the
-     * train.
-     */
+    // Restore Create's throttle multiplier to 1.0 and targetSpeed so
     private void restoreThrottle() {
         if (createTrainRef == null)
             return;
@@ -4151,20 +3464,12 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * : Get the actual deceleration rate — uses Create's acceleration() if available,
-     * otherwise falls back to the static DECEL_RATE constant.
-     * This ensures braking distances match Create's own physics exactly.
-     */
+    // : Get the actual deceleration rate - uses Create's acceleration() if
     private double getDecelRate() {
         return createAcceleration > 0.001 ? createAcceleration : DECEL_RATE;
     }
 
-    /**
-     * Public force-release: clears ALL AI stop locks and resumes the train.
-     * Called by /railway release command or WFC auto-timeout.
-     * Safe to call from any context.
-     */
+    // Public force-release: clears ALL AI stop locks and resumes the train.
     public void forceRelease(long currentTick, String reason) {
         // Clear WFC hysteresis
         Arrays.fill(wfcDistHistory, -1);
@@ -4192,13 +3497,19 @@ public class TrainAIController {
                 shortId, reason);
     }
 
+    // Clears AI wait/yield locks, restores throttle, clears Create blocked
+    public void unstuckTrain(long currentTick) {
+        forceRelease(currentTick, "command_unstuck");
+        if (createTrainRef != null) {
+            try {
+                com.fizzylovely.railwayevolution.tracklayer.TrackLayerMixinHelper.forceClearBlocked(createTrainRef);
+            } catch (NoClassDefFoundError ignored) {}
+        }
+    }
+
 // Speed Control
 
-    /**
-     * Force the train to stop completely by setting both speed and targetSpeed to
-     * 0.
-     * This overrides Create's Navigation each tick.
-     */
+    // Force the train to stop completely by setting both speed and
     private void forceStop() {
         if (createTrainRef == null)
             return;
@@ -4212,9 +3523,6 @@ public class TrainAIController {
                 speedField.setDouble(createTrainRef, 0.0);
             }
 // ALSO zero targetSpeed so Create's approachTargetSpeed() doesn't
-            // re-accelerate on the next tick. This was the root cause of "rolling"
-            // into collisions. Safe because uses maxSpeedWatermark for maxSpeed
-            // (never reads targetSpeed as maxSpeed anymore).
             if (targetSpeedField != null) {
                 targetSpeedField.setDouble(createTrainRef, 0.0);
             }
@@ -4223,11 +3531,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Smooth micro-braking stop: reduces speed by 50% per tick instead of
-     * instantly zeroing it. Once speed drops below 0.05, delegates to forceStop()
-     * for a clean zero. Stops in ~4 ticks (0.2s) from max speed.
-     */
+    // Smooth micro-braking stop: reduces speed by 50% per tick instead of
     private void smoothStop() {
         if (createTrainRef == null)
             return;
@@ -4237,8 +3541,7 @@ public class TrainAIController {
             return;
         }
 
-        // Reduce to 50% of current speed each tick — steep exponential decay
-        // At 1.2 b/t: 0.6 → 0.3 → 0.15 → 0.075 → 0 (stops in ~4 ticks)
+        // Reduce to 50% of current speed each tick - steep exponential decay
         double reduced = currentSpeed * 0.5;
         if (reduced < 0.05) {
             forceStop();
@@ -4254,36 +3557,25 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Apply a specific speed to the train (for gradual deceleration).
-     * Clamps to the target so the train slows rather than accelerates.
-     * Sets throttle proportional to desiredSpeed/maxSpeed so Create's Navigation
-     * doesn't re-accelerate the train between our ticks.
-     */
+    // Apply a specific speed to the train (for gradual deceleration).
     private void applySpeedControl(double desiredSpeed) {
         if (createTrainRef == null)
             return;
         try {
             double sign = direction ? 1.0 : -1.0;
 
-            // Set throttle so Create's Navigation cannot accelerate beyond this fraction of
-            // topSpeed.
+            // Set throttle so Create's Navigation cannot accelerate beyond this
             if (throttleField != null) {
                 double throttle = maxSpeed > 0.01 ? Math.min(1.0, desiredSpeed / maxSpeed) : 0.0;
                 throttleField.setDouble(createTrainRef, throttle);
             }
 
             // Set the target speed so Create knows our desired cruise speed.
-            // Do NOT clamp by currentSpeed here — that would freeze a stopped train at 0
-            // and prevent it from ever accelerating (e.g., train stopped behind obstacle
-            // at 30 blocks would try applySpeedControl(0.3*maxSpeed), but clamp to 0
-            // and set targetSpeed=0, so the train can never move even when path is clear).
             if (targetSpeedField != null) {
                 targetSpeedField.setDouble(createTrainRef, sign * desiredSpeed);
             }
 
             // Only force the raw speed field DOWNWARD (braking).
-            // If desiredSpeed >= currentSpeed, let Create's physics accelerate naturally.
             if (desiredSpeed < this.currentSpeed && speedField != null) {
                 speedField.setDouble(createTrainRef, sign * desiredSpeed);
             }
@@ -4294,9 +3586,7 @@ public class TrainAIController {
 
 // Reverse Maneuver
 
-    /**
-     * Apply reverse (negative) speed to the train via reflection.
-     */
+    // Apply reverse (negative) speed to the train via reflection.
     private void applyReverseSpeed() {
         if (createTrainRef == null)
             return;
@@ -4317,32 +3607,9 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Smart Junction Re-routing.
-     *
-     * Called every tick while the train is stuck in YIELDING or WAIT_FOR_CLEARANCE.
-     * Two-phase approach
-     *
-     * Phase 1 — Deadlock detection (0 → REROUTE_WAIT_TICKS ticks)
-     * Just wait. The obstacle may move on its own.
-     *
-     * Phase 2 — Reroute attempt (> REROUTE_WAIT_TICKS ticks, cooldown respected)
-     * a) Look at forward connections from our leading node (myLeadingNode2).
-     * b) Classify each edge as BLOCKED (another train is on it) or FREE.
-     * c) If at least one FREE edge exists alongside a BLOCKED one → junction
-     * is partially available → cancel navigation so Create re-pathfinds.
-     * Create's BFS will prefer the free edge because occupied edges carry
-     * a higher cost via Train.Penalties (and our own graph-walk avoidance).
-     * d) If ALL forward edges are blocked (full deadlock) or there's only one
-     * edge (no junction) → skip; the existing YIELDING → REVERSING escalation
-     * will handle it eventually.
-     *
-     * Hysteresis: REROUTE_COOLDOWN_TICKS (200 ticks / 10 s) between reroute
-     * attempts
-     * prevents the train from thrashing back and forth at a switch.
-     */
+    // Smart Junction Re-routing.
     private void trySmartJunctionReroute(long currentTick) {
-        // Phase 1: wait REROUTE_WAIT_TICKS before attempting anything
+        // wait REROUTE_WAIT_TICKS before attempting anything
         if (junctionBlockedSinceTick < 0) {
             junctionBlockedSinceTick = currentTick;
             return;
@@ -4357,7 +3624,7 @@ public class TrainAIController {
 
         // Need graph data to inspect junction topology
         if (myGraph == null || myLeadingNode2 == null) {
-            // No graph data yet — fall back to blind navigation cancel after long wait
+            // No graph data yet - fall back to blind navigation cancel after long
             if (waitedTicks >= REROUTE_WAIT_TICKS * 2) {
                 lastRerouteTick = currentTick;
                 cancelCreateNavigation();
@@ -4390,7 +3657,7 @@ public class TrainAIController {
         if (connections == null || connections.isEmpty())
             return;
 
-        // Skip the edge we're currently on (myLeadingEdge) to avoid counting backwards
+        // Skip the edge we're currently on (myLeadingEdge) to avoid counting
         int freeCount = 0;
         int blockedCount = 0;
         for (Map.Entry<Object, Object> entry : connections.entrySet()) {
@@ -4404,8 +3671,7 @@ public class TrainAIController {
             }
         }
 
-        // Only reroute when there genuinely IS a junction (≥2 forward edges) and at
-        // least one is free. If everything is blocked, rerouting just creates churn.
+        // Only reroute when there genuinely IS a junction (≥2 forward edges)
         boolean hasJunction = (freeCount + blockedCount) >= 2;
         boolean hasFreeAlternative = freeCount > 0 && blockedCount > 0;
 
@@ -4416,18 +3682,12 @@ public class TrainAIController {
             CreateRailwayMod.aiLog(
                     "[AI] Train {} smart-junction reroute: {}f/{}b fwd-edges, waited {}t",
                     shortId, freeCount, blockedCount, waitedTicks);
-            // Transition to CRUISING so the train can actually move on the bypass route.
-            // Without this, forceStop() in YIELDING/TRAFFIC_JAM stops the train every tick
-            // even after Create has built a new path — the bypass is never taken.
-            // If the new route is not ready yet (1-tick delay), BFS will return the
-            // obstacle
-            // on the next tick and graduated braking will safely re-enter YIELDING.
+            // Transition to CRUISING so the train can actually move on the bypass
             totalWaitTicks = 0;
             restoreThrottle();
             transitionTo(TrainState.CRUISING, currentTick, "free_bypass_rerouted");
         } else if (!hasJunction && waitedTicks >= REROUTE_WAIT_TICKS * 3) {
-            // Single-track section, no junction — try a plain reroute anyway after 15 s
-            // in case navigation is stuck in a bad state
+            // Single-track section, no junction - try a plain reroute anyway after
             lastRerouteTick = currentTick;
             cancelCreateNavigation();
             CreateRailwayMod.aiLog(
@@ -4436,30 +3696,12 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Wake Create's navigation brain after a stop or deadlock.
-     *
-     * This method ONLY unpauses the ScheduleRuntime and resets cooldown if the
-     * runtime is paused/stuck. It does NOT cancel active navigation — that would
-     * discard the current route and force Create to re-pathfind, which is slow
-     * and can permanently break navigation if no path exists.
-     *
-     * When to call
-     * - After stopping the train (WFC/YIELDING exit → CRUISING)
-     * - NOT during normal CRUISING (schedule runtime handles itself)
-     *
-     * When cancelCreateNavigation() is needed for rerouting
-     * - trySmartJunctionReroute() — explicitly needs a new path via different
-     * junction
-     * - handleReversing() completion — route needs restart after backing up
-     * These call cancelCreateNavigation() which calls wakeCreateNavigation()
-     * internally.
-     */
+    // Wake Create's navigation brain after a stop or deadlock.
     private void wakeCreateNavigation() {
         if (createTrainRef == null)
             return;
         try {
-// Step 1: Access ScheduleRuntime
+// Access ScheduleRuntime
             Field runtimeFieldLocal = findField(createTrainRef.getClass(), "runtime");
             if (runtimeFieldLocal == null)
                 return;
@@ -4467,19 +3709,17 @@ public class TrainAIController {
             if (runtime == null)
                 return;
 
-            // Need a schedule present — no schedule = no automated navigation
+            // Need a schedule present - no schedule = no automated navigation
             Field scheduleField = findField(runtime.getClass(), "schedule");
             if (scheduleField == null || scheduleField.get(runtime) == null)
                 return;
 
-            // Don't wake schedules that have truly completed (non-cyclic schedule reached
-            // end)
+            // Don't wake schedules that have truly completed (non-cyclic schedule
             Field completedField = findField(runtime.getClass(), "completed");
             if (completedField != null && (boolean) completedField.get(runtime))
                 return;
 
-// Step 2: Unpause if the runtime is paused
-            // runtime.paused=true → tick() returns immediately → navigation never runs.
+// Unpause if the runtime is paused
             Field pausedField = findField(runtime.getClass(), "paused");
             boolean wasPaused = pausedField != null && (boolean) pausedField.get(runtime);
             if (wasPaused && pausedField != null) {
@@ -4488,9 +3728,7 @@ public class TrainAIController {
                         shortId);
             }
 
-// Step 3: Reset cooldown if runtime is stuck in cooldown
-            // Only reset if not currently navigating (destination == null)
-            // to avoid disrupting active in-transit navigation.
+// Reset cooldown if runtime is stuck in cooldown
             boolean hasActiveNav = false;
             if (navigationField != null) {
                 Object nav = navigationField.get(createTrainRef);
@@ -4501,24 +3739,18 @@ public class TrainAIController {
             }
 
             if (!hasActiveNav) {
-                // Not navigating — only reset cooldown if we're in PRE_TRANSIT.
-                // NEVER change POST_TRANSIT to PRE_TRANSIT: POST_TRANSIT means the train
-                // arrived at a station and is waiting for departure conditions (schedule timer,
-                // item fill, etc.). Resetting it to PRE_TRANSIT would abort the station wait
-                // and immediately navigate away — trains would never stop at stations!
+                // Not navigating - only reset cooldown if we're in PRE_TRANSIT.
                 Field stateField = findField(runtime.getClass(), "state");
                 if (stateField != null) {
                     Object currentStateEnum = stateField.get(runtime);
                     Object[] enumVals = stateField.getType().getEnumConstants();
-                    // enumVals[0]=PRE_TRANSIT, enumVals[1]=IN_TRANSIT, enumVals[2]=POST_TRANSIT
-                    // Only reset cooldown if ALREADY in PRE_TRANSIT (stuck waiting to search)
+                    // enumVals[0]=PRE_TRANSIT, enumVals[1]=IN_TRANSIT
                     if (enumVals != null && enumVals.length > 0 && currentStateEnum == enumVals[0]) {
                         Field cooldownField = findField(runtime.getClass(), "cooldown");
                         if (cooldownField != null)
                             cooldownField.set(runtime, 0);
                     }
-                    // POST_TRANSIT: do nothing — let Create manage its own departure conditions
-                    // IN_TRANSIT: do nothing — active navigation, throttle restore is enough
+                    // POST_TRANSIT: do nothing - let Create manage its own departure
                 }
             }
 
@@ -4527,11 +3759,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Cancel Create's active navigation route and force a re-pathfind.
-     * Use only when a different route is needed (rerouting, post-reverse).
-     * For simple resume after stop, use wakeCreateNavigation() instead.
-     */
+    // Cancel Create's active navigation route and force a re-pathfind.
     void cancelCreateNavigation() {
         if (createTrainRef == null)
             return;
@@ -4548,7 +3776,7 @@ public class TrainAIController {
                         CreateRailwayMod.aiLog("[AI] Train {} navigation cancelled for reroute",
                                 shortId);
                     } else {
-                        // Destination already null — clear stale path data
+                        // Destination already null - clear stale path data
                         Field pathField = findField(nav.getClass(), "currentPath");
                         if (pathField != null) {
                             Object pathObj = pathField.get(nav);
@@ -4565,12 +3793,7 @@ public class TrainAIController {
         wakeCreateNavigation();
     }
 
-    /**
-     * Clear bypass-ignore when the bypassed train is far enough away that
-     * our scanner wouldn't detect it anyway. Uses pure distance check
-     * NOT heading-based, because heading can be reversed/wrong during and
-     * right after the reverse maneuver.
-     */
+    // Clear bypass-ignore when the bypassed train is far enough away that
     private void clearBypassIfPassed() {
         if (bypassingTrainId == null || currentPosition == null)
             return;
@@ -4590,8 +3813,6 @@ public class TrainAIController {
         double range = RailwayConfig.obstacleDetectionRange.get();
 
         // Only clear when the bypassed train is well outside scanner range
-        // Use rawDistanceBetween (center-to-center) since this is a proximity check,
-        // not a braking distance check.
         if (dist > range + 15) {
             CreateRailwayMod.aiLog("[AI] Train {} far from bypassed train {} ({}b), clearing bypass",
                     shortId,
@@ -4600,9 +3821,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Scan behind the train (opposite of stored heading) for other trains.
-     */
+    // Scan behind the train (opposite of stored heading) for other trains.
     private TrainAIController scanBehindForObstacle() {
         if (currentPosition == null)
             return null;
@@ -4624,12 +3843,7 @@ public class TrainAIController {
             if (bypassingTrainId != null && other.trainId.equals(bypassingTrainId))
                 continue;
 
-            // If the train behind is YIELDING/WFC/JAM specifically because of US (it set
-            // obstacleTrainId = our UUID), it is passively waiting and will back up as soon
-            // as we start moving backward. Counting it as "behind obstacle" produces НЗД,
-            // which prevents us from ever reversing — a permanent head-on deadlock.
-            // Safe to ignore: the moment we reverse, it will detect us approaching and
-            // itself enter REVERSING or yield further.
+            // If the train behind is YIELDING/WFC/JAM specifically because of US
             if ((other.currentState == TrainState.YIELDING
                     || other.currentState == TrainState.WAIT_FOR_CLEARANCE
                     || other.currentState == TrainState.TRAFFIC_JAM)
@@ -4644,12 +3858,7 @@ public class TrainAIController {
             if (dy > 10)
                 continue;
 
-            // Junction convergence guard: if both trains have different leading edges but
-            // share the SAME myLeadingNode2 (both heading toward the same junction from
-            // different branches), this is a forward convergence scenario — NOT a
-            // behind-train.
-            // Without this, branch Train D targeting junction node J
-            // would be counted as "behind" our Train B (also targeting J from main track).
+            // Junction convergence guard: if both trains have different leading
             if (myLeadingNode2 != null && myLeadingNode2 == other.myLeadingNode2
                     && myLeadingEdge != null && other.myLeadingEdge != null
                     && myLeadingEdge != other.myLeadingEdge)
@@ -4666,18 +3875,12 @@ public class TrainAIController {
             double toOtherX = other.currentPosition.getX() - currentPosition.getX();
             double toOtherZ = other.currentPosition.getZ() - currentPosition.getZ();
             double dot = toOtherX * headingX + toOtherZ * headingZ;
-            // dot > 0.5 means the train is clearly IN FRONT of us — skip it.
-            // We accept trains at the side (dot ≈ 0) and behind (dot < 0).
-            // Old threshold -0.3 missed trains at 90° to our heading (curve stops)
-            // a train directly behind us on a curve may approach from a perpendicular
-            // heading, giving dot ≈ 0 which was incorrectly ignored → spaceAvailableBehind
-            // = true → all queued curve trains tried to reverse simultaneously.
+            // dot > 0.5 means the train is clearly IN FRONT of us - skip it.
             if (dot > 0.5)
                 continue;
 
             if (!sameTrack) {
                 // Beam fallback only when one train has no TrackGraph data
-                // Width adapts: 1.1 on straight, 2.5 on curves (TrackEdge.isTurn())
                 double perpDist = Math.abs(toOtherX * headingZ - toOtherZ * headingX);
                 if (perpDist > currentBeamTolerance)
                     continue;
@@ -4688,17 +3891,7 @@ public class TrainAIController {
         return null;
     }
 
-    /**
-     * Handle the REVERSING state — the train is backing up to escape a deadlock.
-     *
-     * Continues reversing until
-     * a) Backed up >= reverseBackupDistance blocks → CRUISING (nav reroutes)
-     * b) Another train detected in the reverse path (after initial movement) →
-     * YIELDING
-     *
-     * The "backedUp > 2.0" guard prevents a false positive on the first few ticks
-     * before the heading vector has shifted to the new reverse direction.
-     */
+    // Handle the REVERSING state - the train is backing up to escape a
     private void handleReversing(long currentTick) {
         double backedUp = 0;
         if (reversingStartPosition != null && currentPosition != null) {
@@ -4706,16 +3899,6 @@ public class TrainAIController {
         }
 
 // Stuck-REVERSING rescue (40 ticks ≈ 2 sec)
-        // When a train enters REVERSING but does not physically move (myLeadingEdge
-        // became
-        // null because Create stopped updating TravellingPoint when the train was
-        // stopped,
-        // leaving applyReverseSpeed() unable to apply any throttle), we rescue it by
-        // calling
-        // cancelCreateNavigation(). This forces Create to re-initialize the navigation
-        // path
-        // and TravellingPoint data on the very next schedule cycle, unblocking the
-        // train.
         if (backedUp < 0.5 && (currentTick - reversingStartTick) > 40) {
             CreateRailwayMod.aiWarn(
                     "[AI] Train {} stuck in REVERSING (moved {}b in {} ticks) — resetting navigation",
@@ -4731,18 +3914,12 @@ public class TrainAIController {
         if (backedUp >= RailwayConfig.reverseBackupDistance.get()) {
             CreateRailwayMod.aiLog("[AI] Train {} reverse complete ({}b), handing to navigation",
                     shortId, (int) backedUp);
-            // Clear bypass immediately so the forward scan sees the original obstacle on
-            // the very next tick. The old code extended bypass for 300 more ticks, which
-            // caused the train to charge blindly into the obstacle if it hadn't moved away.
-            // isBlockedEdgeStillOccupied() handles the re-yield case; graduated braking in
-            // handleObstacleDetected() handles all other distances.
+            // Clear bypass immediately so the forward scan sees the original
             bypassingTrainId = null;
             bypassModeUntilTick = 0;
             cancelCreateNavigation();
 
-            // Distance check: if the obstacle that caused the reversal is STILL on the
-            // same blocked edge in front of us, don't go forward — yield immediately.
-            // This prevents the "reverse → crash → reverse → crash" loop.
+            // Distance check: if the obstacle that caused the reversal is STILL on
             if (isBlockedEdgeStillOccupied(currentTick)) {
                 CreateRailwayMod.aiLog("[AI] Train {} blocked edge still occupied after reverse, yielding",
                         shortId);
@@ -4758,10 +3935,6 @@ public class TrainAIController {
         }
 
 // Instant ultra-close safety scan (no heading requirement)
-        // Catches fast-approaching trains BEFORE heading flips (first 2 blocks of
-        // reverse).
-        // Uses BUFFER_CRITICAL range — any train this close WILL be hit if we keep
-        // moving.
         if (currentPosition != null) {
             TrainAIManager ultraMgr = TrainAIManager.getInstance();
             if (ultraMgr != null) {
@@ -4778,10 +3951,6 @@ public class TrainAIController {
                     if (ubDist > BUFFER_CRITICAL * bufferScale)
                         continue; // only within 8 blocks (edge-to-edge)
                     // Skip a train that is clearly BEHIND the original forward heading
-                    // (i.e. it is the obstacle that caused us to reverse in first place).
-                    // Use original forward direction: the obstacle has positive dot.
-                    // A train in the REVERSE path has a negative dot (behind original heading).
-                    // We stop for that — they're in our way.
                     CreateRailwayMod.aiWarn(
                             "[AI] Train {} aborted reverse — {} within {}b (ultra-close safety)",
                             shortId,
@@ -4795,12 +3964,9 @@ public class TrainAIController {
             }
         }
 
-        // Heading-based scan (runs after heading has flipped, backedUp > 2 blocks)
+        // Heading-based scan (runs after heading has flipped, backedUp > 2
 
-        // graphWalkScan cannot be used here: it walks from myLeadingEdge which is the
-        // SCHEDULE-FORWARD edge, NOT the direction of physical movement.
-        // Trains in our reverse path will have dot > 0.3 with the reversed heading.
-        // bypassingTrainId excludes the original obstacle (forward direction).
+        // graphWalkScan cannot be used here: it walks from myLeadingEdge which
         if (backedUp > 2.0 && headingFromMovement && currentPosition != null) {
             TrainAIManager mgr = TrainAIManager.getInstance();
             if (mgr != null) {
@@ -4850,10 +4016,7 @@ public class TrainAIController {
         applyReverseSpeed();
     }
 
-    /**
-     * Proactive VBS reservation — every tick stamp a 15-block "virtual footprint"
-     * ahead of the train so other trains can see it via segment conflict checks.
-     */
+    // Proactive VBS reservation - every tick stamp a 15-block "virtual
     private void proactiveReserve(long currentTick) {
         if (currentPosition == null)
             return;
@@ -4892,7 +4055,6 @@ public class TrainAIController {
         }
 
         // Leaving ANALYZING_OBSTACLE resets convoy counter so we don't carry
-        // stale follow-ticks into an unrelated obstacle scenario.
         if (previousState == TrainState.ANALYZING_OBSTACLE && newState != TrainState.ANALYZING_OBSTACLE) {
             if (convoyLeaderId != null && obstacleTrainId != null
                     && !convoyLeaderId.equals(obstacleTrainId)) {
@@ -4905,7 +4067,7 @@ public class TrainAIController {
         TrainAIManager prMgr = TrainAIManager.getInstance();
         if (prMgr != null) {
             if (newState == TrainState.YIELDING && obstacleTrainId != null) {
-                // Entered YIELDING due to another train — increment starvation counter
+                // Entered YIELDING due to another train - increment starvation counter
                 consecutiveYields++;
                 if (yieldSessionStart < 0) yieldSessionStart = currentTick;
                 if (consecutiveYields >= STARVATION_THRESHOLD) {
@@ -4917,7 +4079,7 @@ public class TrainAIController {
                         shortId, consecutiveYields, PRIORITY_DURATION_TICKS);
                 }
             } else if (newState == TrainState.CRUISING) {
-                // Resumed normally — revoke any token and reset counter
+                // Resumed normally - revoke any token and reset counter
                 if (consecutiveYields > 0) {
                     prMgr.revokePriority(trainId);
                     CreateRailwayMod.aiDebug(
@@ -4929,9 +4091,7 @@ public class TrainAIController {
             }
         }
 
-// Junction reservation & VBS release on stop/yielding states (deadlock fix)
-        // When stopped or waiting before entering the junction, release the lock immediately
-        // so the other train on the junction or crossing can pass through.
+// Junction reservation & VBS release on stop/yielding states (deadlock
         if (newState == TrainState.YIELDING || newState == TrainState.WAIT_FOR_CLEARANCE
                 || newState == TrainState.TRAFFIC_JAM) {
             if (lastReservedJunctionKey != -1) {
@@ -4957,14 +4117,14 @@ public class TrainAIController {
 // Reflection helpers
 
     static Field findField(Class<?> cls, String name) {
-// Static cache lookup — O(1) after first call per class+field combo
+// Static cache lookup - O(1) after first call per class+field combo
         String cacheKey = cls.getName();
         ConcurrentHashMap<String, Field> classCache = FIELD_CACHE.computeIfAbsent(cacheKey,
                 k -> new ConcurrentHashMap<>());
         Field cached = classCache.get(name);
         if (cached != null)
             return cached;
-        // sentinel: "" stored when the field truly doesn't exist → skip hierarchy again
+        // sentinel: "" stored when the field truly doesn't exist -> skip
         if (classCache.containsKey(name + "\0"))
             return null;
 
@@ -5029,25 +4189,7 @@ public class TrainAIController {
 
 // Utility
 
-    /**
-     * Compute the EDGE-TO-EDGE gap between two trains (direction-aware).
-     *
-     * Create's position = center of the LEADING (first) carriage.
-     * Front overhang from position ≈ 3 blocks (half of one carriage).
-     * Rear overhang from position ≈ trainLength - 3 blocks.
-     *
-     * Which end faces the other train depends on heading
-     * - If B is AHEAD of A (dot > 0): A's FRONT (3b) faces B
-     * - If B is BEHIND A (dot < 0): A's REAR (trainLength-3) faces B
-     *
-     * Same logic applies to B looking at A.
-     *
-     * used trainLength/2 for both sides which was WRONG
-     * - Same-direction: subtracted too little from the leader (should be full rear)
-     * - Head-on: subtracted too much from both (should be just 3+3=6)
-     *
-     * If the result is negative, the trains are physically overlapping.
-     */
+    // Compute the EDGE-TO-EDGE gap between two trains (direction-aware).
     static double distanceBetween(TrainAIController a, TrainAIController b) {
         double centerDist;
         double ax, az, bx, bz;
@@ -5072,19 +4214,16 @@ public class TrainAIController {
         double toZ = bz - az;
         double toLen = Math.sqrt(toX * toX + toZ * toZ);
 
-        // If trains are on top of each other (< 0.5 blocks center distance), overlap
+        // If trains are on top of each other (< 0.5 blocks center distance)
         if (toLen < 0.5) return -1.0;
 
         toX /= toLen;
         toZ /= toLen;
 
         // Front overhang = half of one carriage (~3 blocks)
-        // Rear overhang = rest of the train
         double FRONT_HALF = 3.0;
 
         // Which end of A faces B?
-        // dotA > 0 = B is ahead of A → A's FRONT faces B (overhang = 3)
-        // dotA < 0 = B is behind A → A's REAR faces B (overhang = trainLength - 3)
         double dotA = (a.headingX != 0 || a.headingZ != 0)
                 ? (toX * a.headingX + toZ * a.headingZ)
                 : 1.0; // no heading → assume B is ahead
@@ -5103,10 +4242,7 @@ public class TrainAIController {
         return centerDist - overA - overB;
     }
 
-    /**
-     * Raw center-to-center distance (used by clearBypass and other non-braking checks
-     * where the physical gap doesn't matter — only spatial proximity).
-     */
+    // Raw center-to-center distance (used by clearBypass and other
     private static double rawDistanceBetween(TrainAIController a, TrainAIController b) {
         if (a.precisePosition != null && b.precisePosition != null) {
             return a.precisePosition.distanceTo(b.precisePosition);
@@ -5126,7 +4262,7 @@ public class TrainAIController {
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    /** Send a chat message only to players wearing our AI Goggles within range. */
+    // Send a chat message only to players wearing our AI Goggles within
     @SuppressWarnings("null")
     private void broadcastToNearbyPlayers(ServerLevel level, String message, double range) {
         if (currentPosition == null || level == null)
@@ -5145,18 +4281,7 @@ public class TrainAIController {
 
 // Player Safety System ()
 
-    /**
-     * Scan for players standing on or near the tracks within the configured range
-     * ahead.
-     * Uses the heading vector to only detect players in the train's forward path.
-     * Lateral tolerance matches playerSafeDistanceFromRail — if a player is farther
-     * than that from the track center, they are considered safe.
-     *
-     * Performance: only iterates server players (small list even on 110+ player
-     * servers),
-     * uses squared-distance pre-filter and dot-product directional check. No block
-     * scanning.
-     */
+    // Scan for players standing on or near the tracks within the configured
     private ServerPlayer scanForPlayerOnTrack(ServerLevel level) {
         if (currentPosition == null || (headingX == 0 && headingZ == 0))
             return null;
@@ -5172,8 +4297,6 @@ public class TrainAIController {
             if (player.isSpectator() || !player.isAlive())
                 continue;
             // Skip players riding any entity (train passengers, horses, etc.)
-// they are NOT "on tracks", they are controlled by the vehicle.
-            // Without this, safe mode brakes for its OWN passengers.
             if (player.isPassenger())
                 continue;
 
@@ -5184,17 +4307,17 @@ public class TrainAIController {
             if (distSq > rangeSq || distSq < 1.0)
                 continue; // too far or riding the train
 
-            // Height check — player must be at roughly the same level as the train
+            // Height check - player must be at roughly the same level as the train
             double dy = Math.abs(player.getY() - currentPosition.getY());
             if (dy > 3)
                 continue;
 
-            // Directional check — player must be AHEAD of the train
+            // Directional check - player must be AHEAD of the train
             double dot = dx * headingX + dz * headingZ;
             if (dot < 0)
                 continue; // behind us
 
-            // Lateral check — player must be close to the track center line
+            // Lateral check - player must be close to the track center line
             double perpDist = Math.abs(dx * headingZ - dz * headingX);
             if (perpDist > safeDist)
                 continue; // player is far enough from the rail
@@ -5208,20 +4331,7 @@ public class TrainAIController {
         return closest;
     }
 
-    /**
-     * Handle player detected on tracks ahead.
-     *
-     * Phase 1 (Warning): If train has a whistle/horn/bell block, play warning
-     * sound.
-     * Player has playerWhistleWarningTicks (default 3 seconds) to move >= 2 blocks
-     * from the rail center. During this phase, train slows to 30% max speed.
-     *
-     * Phase 2 (Emergency Braking): If no whistle, or warning time expired and
-     * player
-     * is still on tracks, train performs graduated emergency braking to stop 5
-     * blocks
-     * from the player.
-     */
+    // Handle player detected on tracks ahead.
     private void handlePlayerOnTrack(ServerPlayer player, double distance, long currentTick) {
         double emergencyStop = RailwayConfig.playerEmergencyStopDistance.get();
         int whistleWarningTicks = RailwayConfig.playerWhistleWarningTicks.get();
@@ -5244,7 +4354,7 @@ public class TrainAIController {
         boolean samePlayer = player.getUUID().equals(warningPlayerUUID);
 
         if (hasWhistleBlock) {
-// Phase 1: Whistle warning
+// Whistle warning
             if (!samePlayer || playerWhistleStartTick < 0) {
                 // Start new warning cycle for this player
                 playerWhistleStartTick = currentTick;
@@ -5259,7 +4369,7 @@ public class TrainAIController {
             long warningElapsed = currentTick - playerWhistleStartTick;
 
             if (warningElapsed < whistleWarningTicks) {
-                // Still in warning phase — approach slowly
+                // Still in warning phase - approach slowly
                 double approachSpeed = maxSpeed * 0.3;
                 if (distance <= emergencyStop * 2) {
                     approachSpeed = maxSpeed * 0.1;
@@ -5269,37 +4379,29 @@ public class TrainAIController {
                         "whistle_warning_d=" + (int) distance);
                 return;
             }
-            // Warning expired and player still on tracks — fall through to emergency brake
+            // Warning expired and player still on tracks - fall through to
         }
 
-// Phase 2: Graduated emergency braking
+// Graduated emergency braking
         if (distance <= emergencyStop * 2) {
-            // Very close — hard stop
+            // Very close - hard stop
             smoothStop();
             transitionTo(TrainState.YIELDING, currentTick,
                     "player_brake_close_d=" + (int) distance);
         } else if (distance <= emergencyStop * 4) {
-            // Close — crawl
+            // Close - crawl
             applySpeedControl(maxSpeed * 0.2);
             transitionTo(TrainState.ANALYZING_OBSTACLE, currentTick,
                     "player_brake_mid_d=" + (int) distance);
         } else {
-            // Detected at range — reduce to half speed
+            // Detected at range - reduce to half speed
             applySpeedControl(maxSpeed * 0.5);
             transitionTo(TrainState.ANALYZING_OBSTACLE, currentTick,
                     "player_detected_d=" + (int) distance);
         }
     }
 
-    /**
-     * Detect if this train has a Steam Whistle, Horn, or Bell block mounted on any
-     * carriage.
-     * Inspects Create's Contraption block data via reflection.
-     *
-     * Checks registry names for: "whistle", "horn", "bell" (covers Create's
-     * steam_whistle,
-     * peculiar_bell, and any addon horn/whistle blocks).
-     */
+    // Detect if this train has a Steam Whistle, Horn, or Bell block mounted
     private boolean detectWhistleOnTrain() {
         if (createTrainRef == null || carriagesField == null)
             return false;
@@ -5316,7 +4418,7 @@ public class TrainAIController {
                 if (entity == null)
                     continue;
 
-                // CarriageContraptionEntity → getContraption()
+                // CarriageContraptionEntity -> getContraption()
                 Method getContraption = findMethod(entity.getClass(), "getContraption");
                 if (getContraption == null)
                     continue;
@@ -5350,7 +4452,7 @@ public class TrainAIController {
                         if (blockState == null)
                             continue;
 
-                        // BlockState.getBlock() → Block
+                        // BlockState.getBlock() -> Block
                         Method getBlock = findMethod(blockState.getClass(), "getBlock");
                         if (getBlock == null)
                             continue;
@@ -5374,18 +4476,13 @@ public class TrainAIController {
         return false;
     }
 
-    /**
-     * Play a whistle/horn warning sound at the player's position.
-     * Attempts to use Create's "create:whistle_train_low" sound first,
-     * falls back to vanilla bell block sound.
-     */
+    // Play a whistle/horn warning sound at the player's position.
     @SuppressWarnings("removal")
     private void playWhistleSound(ServerPlayer player) {
         if (lastKnownLevel == null || currentPosition == null)
             return;
 
         // Set train.honk = true so Create's own conductor/whistle contraption
-        // activates.
         if (createTrainRef != null) {
             try {
                 Field honkF = findField(createTrainRef.getClass(), "honk");
@@ -5396,7 +4493,6 @@ public class TrainAIController {
         }
 
         // Play warning sound at the TRAIN position (not player position) so it
-        // sounds like it's coming from the approaching locomotive.
         net.minecraft.core.BlockPos trainPos = currentPosition;
         try {
             // Try all known Create whistle/horn sound names for 1.20.1
@@ -5416,7 +4512,7 @@ public class TrainAIController {
                     return;
                 }
             }
-            // Fallback: vanilla bell — always registered
+            // Fallback: vanilla bell - always registered
             lastKnownLevel.playSound(null, trainPos,
                     net.minecraft.sounds.SoundEvents.BELL_BLOCK,
                     net.minecraft.sounds.SoundSource.BLOCKS, 3.0f, 0.5f);
@@ -5425,17 +4521,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Robust player detection — 3 independent layers so it works regardless of
-     * Create version or field name changes.
-     *
-     * Layer 1: reflection on carriagesField → anyAvailableEntity / entity field
-     * Layer 2: scan world entities near the train for OUR OWN carriage entities with players
-     *
-     * NOTE: Layer 3 (proximity scan for any player within 5 blocks) was REMOVED.
-     * It caused ALL AI trains near the player to get playerControlled=true,
-     * disabling their collision detection entirely → chain crashes.
-     */
+    // Robust player detection - 3 independent layers so it works regardless
     private boolean detectPlayerRiding(ServerLevel level) {
         // Direct train manual flags
         if (createTrainRef != null) {
@@ -5454,7 +4540,7 @@ public class TrainAIController {
             }
         }
 
-        // Layer 1: carriages reflection (ControlsBlock controlling player, seats, passengers)
+        // carriages reflection (ControlsBlock controlling player, seats
         if (carriagesField != null && createTrainRef != null) {
             try {
                 List<?> carriages = (List<?>) carriagesField.get(createTrainRef);
@@ -5491,7 +4577,7 @@ public class TrainAIController {
             } catch (Exception ignored) {}
         }
 
-        // Layer 2: ControlsServerHandler receivedInputs
+        // ControlsServerHandler receivedInputs
         try {
             Class<?> cshClass = Class.forName("com.simibubi.create.content.contraptions.actors.trainControls.ControlsServerHandler");
             Field f = findField(cshClass, "receivedInputs");
@@ -5517,7 +4603,7 @@ public class TrainAIController {
             }
         } catch (Throwable ignored) {}
 
-        // Layer 3: world entity scan — only OUR carriage entities
+        // world entity scan - only OUR carriage entities
         if (currentPosition != null && createTrainRef != null) {
             net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(
                     currentPosition.getX() - 6, currentPosition.getY() - 5, currentPosition.getZ() - 6,
@@ -5601,7 +4687,7 @@ public class TrainAIController {
 
 
 
-    /** Distance from train to a player (prefers precise Vec3 position). */
+    // Distance from train to a player (prefers precise Vec3 position).
 
     private double distanceToPlayer(ServerPlayer player) {
         if (precisePosition != null) {
@@ -5682,9 +4768,7 @@ public class TrainAIController {
         this.aiEnabled = v;
     }
 
-    /**
-     * Returns true for 60 s after a buffer-critical near-collision was recorded.
-     */
+    // Returns true for 60 s after a buffer-critical near-collision was
     public boolean hadRecentCollision(long currentTick) {
         return collisionAtTick > 0 && (currentTick - collisionAtTick) < 1200;
     }
@@ -5702,83 +4786,56 @@ public class TrainAIController {
     }
 
 // TrackGraph Getters (for debug visualizer and external tools)
-    /**
-     * Signal block group UUIDs this train currently occupies (from Create's
-     * occupiedSignalBlocks).
-     */
     public Set<UUID> getSignalGroups() {
         return Collections.unmodifiableSet(myOccupiedSignalGroups);
     }
 
-    /**
-     * TravellingPoint.edge of the leading carriage (object identity). Null if not
-     * available.
-     */
+    // TravellingPoint.edge of the leading carriage (object identity). Null
     public Object getLeadingEdge() {
         return myLeadingEdge;
     }
 
-    /**
-     * TravellingPoint.edge of the trailing carriage (object identity). Null if not
-     * available.
-     */
+    // TravellingPoint.edge of the trailing carriage (object identity). Null
     public Object getTrailingEdge() {
         return myTrailingEdge;
     }
 
-    /** The TrackGraph this train belongs to. Null if not available. */
+    // The TrackGraph this train belongs to. Null if not available.
     public Object getTrackGraph() {
         return myGraph;
     }
 
-    /** Current beam lateral tolerance — 1.1 on straight, 1.0 on curve. */
+    // Current beam lateral tolerance - 1.1 on straight, 1.0 on curve.
     public double getCurrentBeamTolerance() {
         return currentBeamTolerance;
     }
 
-    /** Whether the leading edge is a curve (TrackEdge.isTurn()). */
+    // Whether the leading edge is a curve (TrackEdge.isTurn()).
     public boolean isOnCurvedEdge() {
         return currentBeamTolerance <= BEAM_LATERAL_TOLERANCE_CURVE;
     }
 
-    /**
-     * Graph distance (blocks along rail) to the last detected obstacle. -1 if
-     * unavailable.
-     */
+    // Graph distance (blocks along rail) to the last detected obstacle. -1
     public double getGraphDistanceToObstacle() {
         return graphDistanceToObstacle;
     }
 
-    /**
-     * Whether the last obstacle detection was done via graph walk (true) or beam
-     * fallback (false).
-     */
+    // Whether the last obstacle detection was done via graph walk (true) or
     public boolean isGraphScanActive() {
         return graphScanActive;
     }
 
-    /**
-     * Leading edge hashCode for display — stable identifier for the current rail
-     * segment.
-     */
+    // Leading edge hashCode for display - stable identifier for the current
     public int getLeadingEdgeHash() {
         return myLeadingEdge != null ? System.identityHashCode(myLeadingEdge) : 0;
     }
 
-    /** UUID of the train currently blocking this train (null if none). */
+    // UUID of the train currently blocking this train (null if none).
     public UUID getObstacleTrainId() {
         return obstacleTrainId;
     }
 
-    /**
-     * Tell this train to ignore a specific other train for a fixed window.
-     * Called by a yielding train so the priority train can pass without braking.
-     * Uses the existing bypass-mode infrastructure (bypassingTrainId /
-     * bypassModeUntilTick).
-     *
-     * @param trainToIgnore UUID of the train that yielded and should be invisible
-     * @param untilTick     game tick after which the ignore expires
-     */
+    // Tell this train to ignore a specific other train for a fixed window.
     public void setBypassIgnore(UUID trainToIgnore, long untilTick) {
         this.bypassingTrainId = trainToIgnore;
         this.bypassModeUntilTick = untilTick;
@@ -5793,11 +4850,7 @@ public class TrainAIController {
         }
     }
 
-    /**
-     * Checks if this train should completely ignore another train (e.g., when this
-     * train won a priority/junction dispute and the other train has yielded).
-     * When true, this train will NOT brake or treat the other train as an obstacle.
-     */
+    // Checks if this train should completely ignore another train (e.g
     public boolean isIgnoringDisputedTrain(UUID otherTrainId) {
         if (otherTrainId == null) return false;
         if (otherTrainId.equals(this.trainId)) return true;
@@ -5832,68 +4885,52 @@ public class TrainAIController {
         return false;
     }
 
-    /** True when BFS confirmed the obstacle is head-on (oncoming). */
+    // True when BFS confirmed the obstacle is head-on (oncoming).
     public boolean isGraphHitHeadOn() {
         return graphHitIsHeadOn;
     }
 
-    /**
-     * True when this train is moving against the edge's natural node1→node2
-     * direction.
-     */
+    // True when this train is moving against the edge's natural node1->node2
     public boolean isWrongWay() {
         return isWrongWay;
     }
 
-    /** True when there is no train directly behind (safe to reverse). */
+    // True when there is no train directly behind (safe to reverse).
     public boolean isSpaceAvailableBehind() {
         return spaceAvailableBehind;
     }
 
-    /**
-     * True when BFS found a free alternative branch while the primary route is
-     * blocked.
-     */
+    // True when BFS found a free alternative branch while the primary route
     public boolean isGraphFoundFreeDetour() {
         return graphFoundFreeDetour;
     }
 
-    /**
-     * True when a junction ahead has insufficient exit space for the full train.
-     */
+    // True when a junction ahead has insufficient exit space for the full
     public boolean isGraphJunctionNotEnoughSpace() {
         return graphJunctionNotEnoughSpace;
     }
 
-    /** The underlying Create Train object (for schedule programming etc.). */
+    // The underlying Create Train object (for schedule programming etc.).
     public Object getCreateTrainRef() {
         return createTrainRef;
     }
 
 // Getters for TrainAIManager.buildScanMaps()
 
-    /** Forward node (TravellingPoint.node2). May be null. */
+    // Forward node (TravellingPoint.node2). May be null.
     public Object getLeadingNode2() { return myLeadingNode2; }
 
-    /** Pre-computed reverse edge (node2→node1). May be null. */
+    // Pre-computed reverse edge (node2->node1). May be null.
     public Object getReverseLeadingEdge() { return myReverseLeadingEdge; }
 
-    /**
-     * Distance from leading position to forward node (node2).
-     * Used by buildScanMaps() for junction distance tie-breaking.
-     */
+    // Distance from leading position to forward node (node2).
     public double getDistanceToLeadingNode2() {
         if (myLeadingEdge == null) return Double.MAX_VALUE;
         double edgeLen = getEdgeLength(myLeadingEdge);
         return Math.max(0, edgeLen - myLeadingEdgePos);
     }
 
-    /**
-     * Filter a global-map hit: returns null if the hit should be ignored
-     * by THIS train (self, bypass, junction yielding, Y-level).
-     * Called at each query point where the old per-train-filtered local maps
-     * have been replaced by global TrainScanMaps.
-     */
+    // Filter a global-map hit: returns null if the hit should be ignored
     private TrainAIController filterGlobalHit(TrainAIController hit) {
         if (hit == null) return null;
         if (hit.trainId.equals(this.trainId)) return null;
@@ -5905,14 +4942,7 @@ public class TrainAIController {
         return hit;
     }
 
-    /**
-     * Extract the best (closest, non-filtered) controller from
-     * an EdgeOccupancy. Iterates first/second, applies filterGlobalHit() to each,
-     * returns the one closest to our leading edge position.
-     *
-     * @param occ EdgeOccupancy from the global edgeToTrain map, may be null
-     * @return best candidate controller, or null if none pass filters
-     */
+    // Extract the best (closest, non-filtered) controller from
     private TrainAIController filterBestFromOccupancy(EdgeOccupancy occ) {
         if (occ == null) return null;
 
@@ -5922,7 +4952,7 @@ public class TrainAIController {
         TrainAIController b = (occ.count >= 2) ? filterGlobalHit(occ.second) : null;
 
         if (a != null && b != null) {
-            // Both pass filters — pick the one closest to us on the edge
+            // Both pass filters - pick the one closest to us on the edge
             double distA = Math.abs(a.myLeadingEdgePos - this.myLeadingEdgePos);
             double distB = Math.abs(b.myLeadingEdgePos - this.myLeadingEdgePos);
             best = (distA <= distB) ? a : b;

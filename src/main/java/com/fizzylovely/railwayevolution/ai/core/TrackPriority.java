@@ -1,9 +1,6 @@
 package com.fizzylovely.railwayevolution.ai.core;
 
-/**
- * Conservative priority classification for an approach to a merge/junction.
- * UNKNOWN must be treated as non-priority by decision code.
- */
+// Conservative priority classification for an approach to a
 public enum TrackPriority {
     UNKNOWN,
     MAINLINE,

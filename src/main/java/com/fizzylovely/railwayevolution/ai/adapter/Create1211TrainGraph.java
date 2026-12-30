@@ -16,16 +16,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Create1211TrainGraph — адаптер графа путей Create 1.21.1.
- *
- * Переиспользуется через единственный экземпляр в Create1211TrainHandle.
- * BFS вызывает getEdgesFrom() на каждом узле — метод не должен аллоцировать.
- *
- * Для минимизации аллокаций: IGraphEdgeEntry и ITrackEdge возвращаются
- * из пуля (перезаписываемые объекты).
- *
- */
+// Create1211TrainGraph - адаптер графа путей Create 1.21.1.
 public final class Create1211TrainGraph implements ITrainGraph {
 
     private final Object graphRef; // com.simibubi.create.content.trains.graph.TrackGraph
@@ -95,7 +86,7 @@ public final class Create1211TrainGraph implements ITrainGraph {
         return edgeList;
     }
 
-    /** Grow once for unusually complex junctions instead of silently dropping routes. */
+    // Grow once for unusually complex junctions instead of silently
     private void ensureEdgePoolCapacity(int required) {
         if (required <= edgePool.length) return;
 
@@ -206,11 +197,7 @@ public final class Create1211TrainGraph implements ITrainGraph {
         }
     }
 
-    /**
-     * Create 6.x exposes TrackEdge length through getLength(), while older mappings
-     * may expose a field. Never let a missing optional representation disable graph
-     * initialization; the node-to-node distance is a safe final fallback.
-     */
+    // Create 6.x exposes TrackEdge length through getLength(), while older
     private static double readEdgeLength(Object edge) {
         if (edge == null) return 1.0;
         if (MH_EDGE_GET_LENGTH != null) {
@@ -273,14 +260,14 @@ public final class Create1211TrainGraph implements ITrainGraph {
             MethodHandles.Lookup graphLookup = MethodHandles.privateLookupIn(
                 graphCls, MethodHandles.lookup());
 
-            // TrackGraph.getConnectionsFrom(TrackNode) → Map<TrackNode, TrackEdge>
+            // TrackGraph.getConnectionsFrom(TrackNode) -> Map<TrackNode, TrackEdge>
             Class<?> nodeCls = Class.forName(
                 "com.simibubi.create.content.trains.graph.TrackNode");
             MH_GET_CONNECTIONS_FROM = graphLookup.findVirtual(graphCls,
                 "getConnectionsFrom",
                 MethodType.methodType(Map.class, nodeCls));
 
-            // TrackNode.getLocation() → TrackNodeLocation
+            // TrackNode.getLocation() -> TrackNodeLocation
             MethodHandles.Lookup nodeLookup = MethodHandles.privateLookupIn(
                 nodeCls, MethodHandles.lookup());
             MH_NODE_GET_LOCATION = nodeLookup.findVirtual(nodeCls,
@@ -289,7 +276,6 @@ public final class Create1211TrainGraph implements ITrainGraph {
                     Class.forName("com.simibubi.create.content.trains.graph.TrackNodeLocation")));
 
             // TrackEdge length changed between Create versions. In Create 6.0.10 it
-            // is computed by public getLength(), not stored in a length field.
             Class<?> edgeCls = Class.forName(
                 "com.simibubi.create.content.trains.graph.TrackEdge");
             MethodHandles.Lookup edgeLookup = MethodHandles.privateLookupIn(
@@ -301,7 +287,7 @@ public final class Create1211TrainGraph implements ITrainGraph {
             VH_EDGE_NODE2 = safeVH(edgeLookup, edgeCls, "node2");
             VH_EDGE_TURN   = safeVH(edgeLookup, edgeCls, "turn");
 
-            // BezierConnection.getPosition(float t) → Vec3
+            // BezierConnection.getPosition(float t) -> Vec3
             if (VH_EDGE_TURN != null) {
                 try {
                     Class<?> bezierCls = Class.forName(

@@ -1,6 +1,6 @@
 package com.fizzylovely.railwayevolution.ai.adapter;
 
-/** Result of a guarded recovery attempt; no field implies physical movement. */
+// Result of a guarded recovery attempt; no field implies physical
 public record NavigationKickstartOutcome(
         Kind kind, boolean released, boolean runtimeInterrupted,
         boolean blockedBySafety, boolean forcedThrottle) {

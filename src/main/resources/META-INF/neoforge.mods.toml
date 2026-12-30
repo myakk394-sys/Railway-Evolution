@@ -6,7 +6,7 @@ license = "All Rights Reserved"
 
 [[mods]]
     modId = "create_railway"
-    version = "1.1"
+    version = "1.2"
     displayName = "Create: Railway Evolution — Vanilla Edition"
     logoFile = "logo.png"
     authors = "Fizzy_lovely"
@@ -39,6 +39,9 @@ Found a bug? Send a report with an attached screenshot or photo to:
 This mod is developed by a single person — Fizzy_lovely.
 I can't do everything at once, so please be patient and understanding. Thank you!
 '''
+
+[[mixins]]
+    config = "create_railway.mixins.json"
 
 [[dependencies.create_railway]]
     modId = "neoforge"
